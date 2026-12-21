@@ -1,0 +1,81 @@
+public enum BrightnessDirection: Sendable {
+    case up, down
+}
+
+/// A press, repeat or release of a keyboard brightness key.
+public struct BrightnessKeyPress: Equatable, Sendable {
+    public let direction: BrightnessDirection
+    public let isDown: Bool
+    public let isRepeat: Bool
+
+    public init(direction: BrightnessDirection, isDown: Bool, isRepeat: Bool) {
+        self.direction = direction
+        self.isDown = isDown
+        self.isRepeat = isRepeat
+    }
+}
+
+/// Recognizes brightness keys in the two forms macOS delivers them.
+public enum BrightnessKeyDecoder {
+    /// `NX_SYSDEFINED`, the event type for media and display keys.
+    public static let systemDefinedEventType = 14
+    /// `NX_SUBTYPE_AUX_CONTROL_BUTTONS`.
+    static let auxControlSubtype = 8
+    /// `NX_KEYTYPE_BRIGHTNESS_UP` and `NX_KEYTYPE_BRIGHTNESS_DOWN`.
+    static let auxBrightnessUp = 2
+    static let auxBrightnessDown = 3
+    /// Virtual key codes some keyboards send for the brightness keys as ordinary key events.
+    public static let keyCodeBrightnessUp = 144
+    public static let keyCodeBrightnessDown = 145
+
+    /// Decodes an `NX_SYSDEFINED` event. Its `data1` packs the key type in the high 16 bits and
+    /// flags in the low 16: the high byte of the flags is 0x0A for down and 0x0B for up, and
+    /// bit 0 marks a repeat.
+    public static func decodeSystemDefined(subtype: Int, data1: Int) -> BrightnessKeyPress? {
+        guard subtype == auxControlSubtype else { return nil }
+        let keyType = (data1 & 0xFFFF_0000) >> 16
+        let flags = data1 & 0xFFFF
+        let state = (flags & 0xFF00) >> 8
+        guard let direction = direction(auxKeyType: keyType), state == 0x0A || state == 0x0B else { return nil }
+        return BrightnessKeyPress(direction: direction, isDown: state == 0x0A, isRepeat: flags & 0x1 == 1)
+    }
+
+    /// Decodes an ordinary key down or up event.
+    public static func decodeKey(keyCode: Int, isDown: Bool, isRepeat: Bool) -> BrightnessKeyPress? {
+        switch keyCode {
+        case keyCodeBrightnessUp: BrightnessKeyPress(direction: .up, isDown: isDown, isRepeat: isRepeat)
+        case keyCodeBrightnessDown: BrightnessKeyPress(direction: .down, isDown: isDown, isRepeat: isRepeat)
+        default: nil
+        }
+    }
+
+    private static func direction(auxKeyType: Int) -> BrightnessDirection? {
+        switch auxKeyType {
+        case auxBrightnessUp: .up
+        case auxBrightnessDown: .down
+        default: nil
+        }
+    }
+}
+
+/// Steps brightness the way macOS does: 16 even steps, or 64 with Option-Shift held.
+public enum BrightnessStepper {
+    public static let steps = 16
+    public static let fineSteps = 64
+
+    /// Moves to the next grid point in `direction`. A value between grid points snaps to the
+    /// neighboring point instead of keeping its offset, so levels always line up with the HUD.
+    public static func step(from value: Double, direction: BrightnessDirection, fine: Bool) -> Double {
+        let count = Double(fine ? fineSteps : steps)
+        let position = min(max(value.isFinite ? value : 0, 0), 1) * count
+        // Tolerate float noise so a reading of 0.3124999 still counts as exactly step 5.
+        // DisplayServices reports a 32-bit Float, which is off by up to ~1e-6 of a step.
+        let epsilon = 1e-3
+        let next =
+            switch direction {
+            case .up: (position + epsilon).rounded(.down) + 1
+            case .down: (position - epsilon).rounded(.up) - 1
+            }
+        return min(max(next / count, 0), 1)
+    }
+}

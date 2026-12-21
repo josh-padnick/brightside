@@ -1,0 +1,101 @@
+import BrightsideCore
+import Foundation
+import os
+
+/// Reads and writes a monitor's backlight over DDC/CI.
+///
+/// DDC is slow (tens of milliseconds per message) and monitors reply "busy" when rushed, so all
+/// traffic runs on one serial queue. Writes coalesce: holding a brightness key or dragging a
+/// slider sends only the latest value once the bus is free, never a backlog.
+final class DDCBrightness: @unchecked Sendable {
+    private struct State {
+        var maximum: UInt16 = 100
+        var pending: UInt16?
+        var draining = false
+    }
+
+    private static let log = Logger(subsystem: "app.brightside.Brightside", category: "ddc")
+    // Timings that a real LG HDR 4K needed to answer reliably. Faster reads return null messages.
+    private static let requestRepeats = 2
+    private static let gapBetweenRequests: useconds_t = 10_000
+    private static let replyDelay: useconds_t = 50_000
+    private static let retryDelay: useconds_t = 20_000
+    private static let readAttempts = 5
+    private static let gapBetweenWrites: useconds_t = 20_000
+
+    private let service: CFTypeRef
+    private let name: String
+    private let queue: DispatchQueue
+    private let state = OSAllocatedUnfairLock(initialState: State())
+
+    init(service: CFTypeRef, name: String) {
+        self.service = service
+        self.name = name
+        queue = DispatchQueue(label: "app.brightside.ddc.\(name)", qos: .userInitiated)
+    }
+
+    /// The monitor's current brightness in `0...1`, or nil if it didn't answer.
+    func read() async -> Double? {
+        await withCheckedContinuation { continuation in
+            queue.async { continuation.resume(returning: self.readNow()) }
+        }
+    }
+
+    /// Queues `value` (in `0...1`) to be sent, replacing any value not yet sent.
+    func write(_ value: Double) {
+        let shouldStart = state.withLock { state in
+            state.pending = UInt16((min(max(value, 0), 1) * Double(state.maximum)).rounded())
+            let alreadyDraining = state.draining
+            state.draining = true
+            return !alreadyDraining
+        }
+        if shouldStart {
+            queue.async { self.drain() }
+        }
+    }
+
+    private func readNow() -> Double? {
+        let request = DDC.getRequest(code: DDC.brightness)
+        for attempt in 1...Self.readAttempts {
+            for _ in 0..<Self.requestRepeats {
+                _ = IOAVServiceAPI.write(service, request)
+                usleep(Self.gapBetweenRequests)
+            }
+            usleep(Self.replyDelay)
+            if let reply = IOAVServiceAPI.read(service, count: DDC.replyLength),
+                let reading = DDC.parseReply(reply, code: DDC.brightness)
+            {
+                state.withLock { $0.maximum = reading.maximum }
+                Self.log.info("\(self.name, privacy: .public): read \(reading.current)/\(reading.maximum) on attempt \(attempt)")
+                return Double(reading.current) / Double(reading.maximum)
+            }
+            usleep(Self.retryDelay)
+        }
+        Self.log.error("\(self.name, privacy: .public): no brightness reply after \(Self.readAttempts) attempts")
+        return nil
+    }
+
+    private func drain() {
+        while let raw = takePending() {
+            let request = DDC.setRequest(code: DDC.brightness, value: raw)
+            var sent = false
+            for _ in 0..<Self.requestRepeats {
+                sent = IOAVServiceAPI.write(service, request) || sent
+                usleep(Self.gapBetweenRequests)
+            }
+            Self.log.debug("\(self.name, privacy: .public): wrote \(raw) (\(sent ? "ok" : "failed", privacy: .public))")
+            usleep(Self.gapBetweenWrites)
+        }
+    }
+
+    private func takePending() -> UInt16? {
+        state.withLock { state in
+            guard let pending = state.pending else {
+                state.draining = false
+                return nil
+            }
+            state.pending = nil
+            return pending
+        }
+    }
+}
