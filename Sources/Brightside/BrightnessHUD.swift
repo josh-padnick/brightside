@@ -20,9 +20,17 @@ final class BrightnessHUD {
     /// Bumped on every show, so a fade-out that a new show interrupted doesn't hide the panel.
     private var generation = 0
 
-    func show(level: Double, displayName: String, on screen: NSScreen) {
+    /// The display the indicator is showing, so a press on another display doesn't slide from
+    /// this one's level.
+    private var shownDisplay: DisplayID?
+
+    /// Shows `level` for a display, sliding the bar there from `previous`, or from wherever the bar
+    /// is if the indicator is already up for this display.
+    func show(level: Double, previous: Double, displayID: DisplayID, displayName: String, on screen: NSScreen) {
         let (panel, content) = makePanelIfNeeded()
-        content.update(level: level, displayName: displayName)
+        let continuing = panel.isVisible && shownDisplay == displayID
+        shownDisplay = displayID
+        content.update(level: level, from: continuing ? nil : previous, displayName: displayName)
 
         let visible = screen.visibleFrame
         panel.setFrame(
@@ -161,8 +169,9 @@ private final class BrightnessHUDView: NSView {
         fatalError("init(coder:) has not been implemented")
     }
 
-    func update(level: Double, displayName: String) {
-        bar.level = level
+    /// Slides the bar to `level`, starting from `start` or, when nil, from where it is now.
+    func update(level: Double, from start: Double?, displayName: String) {
+        bar.slide(to: level, from: start)
         setAccessibilityLabel("\(displayName) brightness \(Int((level * 100).rounded())) percent")
     }
 }
@@ -188,13 +197,60 @@ private final class DottedSunView: NSView {
 
 /// A thin segmented bar with one segment per brightness key press, filled one segment at a time
 /// (a quarter at a time for Option-Shift fine steps). Only the bar's two ends are rounded, like
-/// the native indicator.
+/// the native indicator. Changes slide the fill forward or back rather than jumping.
 private final class LevelBarView: NSView {
     private static let segments = BrightnessStepper.steps
     private static let gap: CGFloat = 1.5
+    private static let slideDuration: CFTimeInterval = 0.2
 
-    var level: Double = 0 {
+    /// The level drawn right now, partway through a slide.
+    private var level: Double = 0 {
         didSet { needsDisplay = true }
+    }
+    private var slideFrom: Double = 0
+    private var slideTo: Double = 0
+    private var slideStart: CFTimeInterval = 0
+    private var displayLink: CADisplayLink?
+
+    /// Slides to `target`, from `start` or, when nil, from the level on screen, so quick presses
+    /// chain into one continuous motion.
+    func slide(to target: Double, from start: Double?) {
+        let target = Self.clamped(target)
+        let origin = start.map(Self.clamped) ?? level
+        guard origin != target, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+            stopSliding()
+            level = target
+            return
+        }
+        slideFrom = origin
+        slideTo = target
+        slideStart = CACurrentMediaTime()
+        level = origin
+        if displayLink == nil {
+            // Ticks in step with the refresh rate of the screen the bar is on.
+            let link = displayLink(target: self, selector: #selector(step(_:)))
+            link.add(to: .main, forMode: .common)
+            displayLink = link
+        }
+    }
+
+    @objc private func step(_ link: CADisplayLink) {
+        let progress = min((CACurrentMediaTime() - slideStart) / Self.slideDuration, 1)
+        // Ease out: quick to respond to the key press, settling gently into place.
+        let eased = 1 - pow(1 - progress, 3)
+        level = slideFrom + (slideTo - slideFrom) * eased
+        if progress >= 1 {
+            stopSliding()
+        }
+    }
+
+    private func stopSliding() {
+        displayLink?.invalidate()
+        displayLink = nil
+    }
+
+    private static func clamped(_ value: Double) -> Double {
+        min(max(value, 0), 1)
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -203,7 +259,7 @@ private final class LevelBarView: NSView {
         // Colors resolve here, at draw time, so they follow the light or dark appearance.
         let fill = NSColor.textColor
         let track = NSColor.labelColor.withAlphaComponent(0.3)
-        let filled = min(max(level, 0), 1) * Double(Self.segments)
+        let filled = level * Double(Self.segments)
 
         NSGraphicsContext.saveGraphicsState()
         let capRadius = bounds.height / 2
