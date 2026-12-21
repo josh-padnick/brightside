@@ -142,7 +142,28 @@ final class BrightsideEngine {
         displays.forEach { $0.refreshFromHardware() }
     }
 
+    /// Asks for Accessibility access afresh.
+    ///
+    /// Access is tied to the app's signature, and an ad-hoc signature changes with every build.
+    /// After a rebuild, System Settings still shows Brightside switched on, but that entry is for
+    /// the old build: macOS treats this one as untrusted and won't prompt while the entry exists.
+    /// Clearing Brightside's own entry first (which needs no admin rights) brings the prompt back
+    /// and makes the switch in System Settings show the truth.
     func openAccessibilitySettings() {
+        if !AXIsProcessTrusted(), let bundleID = Bundle.main.bundleIdentifier {
+            let reset = Process()
+            reset.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil")
+            reset.arguments = ["reset", "Accessibility", bundleID]
+            reset.standardOutput = FileHandle.nullDevice
+            reset.standardError = FileHandle.nullDevice
+            do {
+                try reset.run()
+                reset.waitUntilExit()
+                Self.log.info("accessibility: cleared outdated entry (status \(reset.terminationStatus))")
+            } catch {
+                Self.log.error("accessibility: couldn't clear outdated entry: \(error.localizedDescription, privacy: .public)")
+            }
+        }
         AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
             NSWorkspace.shared.open(url)

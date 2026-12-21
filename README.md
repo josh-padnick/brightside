@@ -14,7 +14,7 @@ The first launch asks for **Accessibility** access, which macOS requires before 
 
 Without that permission, **fn + the brightness keys** still control the display under the cursor, provided macOS lets Brightside register them (another app may already have claimed F1 or F2). They're ordinary keyboard shortcuts, which need no permission. Brightside only claims F1 and F2 while the cursor is on a display it handles, so they keep working as F1 and F2 elsewhere. If access is granted but macOS still refuses to let Brightside intercept the keys, the menu says so, and fn + brightness keys remain available.
 
-Builds are ad-hoc signed, so macOS ties Accessibility access to that exact binary. After rebuilding, grant access again: reset the old entry with `tccutil reset Accessibility app.brightside.Brightside`, then turn Brightside back on. To keep the grant across rebuilds, build with `SIGNING_IDENTITY="Apple Development: …" make install` using a code-signing identity you control (see [Security](#security)).
+Builds are ad-hoc signed, so macOS ties Accessibility access to that exact binary. After rebuilding, grant access again with **Allow Accessibility Access…** in the Brightside menu, which clears the outdated entry first. To keep the grant across rebuilds, build with `SIGNING_IDENTITY="Apple Development: …" make install` using a code-signing identity you control (see [Security](#security)).
 
 | Command | What it does |
 |---|---|
@@ -74,7 +74,7 @@ Logs show which control each display uses, DDC traffic, key routing and every fa
 log stream --level debug --predicate 'subsystem == "app.brightside.Brightside"'
 ```
 
-- **Keys still change the laptop while pointing at the monitor:** check the Brightside menu. **Allow Accessibility Access…** means access is missing, often because Brightside was rebuilt since it was granted: run `tccutil reset Accessibility app.brightside.Brightside` and grant it again. **Brightness keys unavailable** means access is granted but macOS refused the key interception; fn + brightness keys may still work, and quitting and reopening Brightside usually helps.
+- **Keys still change the laptop while pointing at the monitor:** check the Brightside menu. **Allow Accessibility Access…** means access is missing, often because Brightside was rebuilt since it was granted, even if System Settings still shows it switched on. Choose that item: it clears the outdated entry, so macOS asks again and you can switch Brightside back on. **Brightness keys unavailable** means access is granted but macOS refused the key interception; fn + brightness keys may still work, and quitting and reopening Brightside usually helps.
 - **A monitor uses software dimming instead of its backlight:** it didn't answer DDC. Check that DDC/CI is enabled in the monitor's own menu, and prefer USB-C or DisplayPort over HDMI.
 - **The menu bar icon is missing** on a MacBook with a notch: the menu bar may be too full. Quit a few other menu bar apps or hold ⌘ and drag icons to reorder them.
 
