@@ -58,18 +58,19 @@ public enum BrightnessKeyDecoder {
     }
 }
 
-/// Steps brightness the way macOS does: 16 even steps, or 64 with Option-Shift held.
+/// Steps brightness in 4% increments (25 steps), or 1% with Option-Shift held. That's finer
+/// than macOS's 16 steps of 6.25%, which proved too coarse for dimming a monitor in a dark room.
 public enum BrightnessStepper {
-    public static let steps = 16
-    public static let fineSteps = 64
+    public static let steps = 25
+    public static let fineSteps = 100
 
     /// Moves to the next grid point in `direction`. A value between grid points snaps to the
     /// neighboring point instead of keeping its offset, so levels always line up with the HUD.
     public static func step(from value: Double, direction: BrightnessDirection, fine: Bool) -> Double {
         let count = Double(fine ? fineSteps : steps)
         let position = min(max(value.isFinite ? value : 0, 0), 1) * count
-        // Tolerate float noise so a reading of 0.3124999 still counts as exactly step 5.
-        // DisplayServices reports a 32-bit Float, which is off by up to ~1e-6 of a step.
+        // Tolerate float noise so a reading of 0.3999999 still counts as exactly 40%. Levels
+        // come from 32-bit Floats and decimal fractions, off by up to ~1e-6 of a step.
         let epsilon = 1e-3
         let next =
             switch direction {

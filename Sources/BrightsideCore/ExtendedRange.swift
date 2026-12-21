@@ -6,12 +6,14 @@ import Foundation
 /// both: the top of the range drives the backlight from 0 to 100%, and the bottom keeps the
 /// backlight at 0 and darkens the picture with an overlay.
 ///
-/// With 16 key presses across the range, the bottom 4 are the extension. Their darkening is
+/// The bottom `extensionSteps` key presses are the extension. Their darkening is
 /// geometric so each press removes the same proportion of light, which is how brightness is
 /// perceived; equal linear steps would feel tiny at first and then fall off a cliff.
 public enum ExtendedRange {
-    /// The share of the range below the backlight's minimum.
-    public static let extensionShare = 0.25
+    /// Key presses below the backlight's minimum.
+    public static let extensionSteps = 6
+    /// The share of the range below the backlight's minimum. Ends exactly on a key step.
+    public static let extensionShare = Double(extensionSteps) / Double(BrightnessStepper.steps)
     /// How much of the backlight's minimum light remains at level 0.
     public static let minimumLight = 0.15
 

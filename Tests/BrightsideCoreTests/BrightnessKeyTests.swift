@@ -58,36 +58,40 @@ import Testing
 }
 
 @Suite struct BrightnessStepperTests {
-    @Test func stepsInSixteenths() {
-        #expect(BrightnessStepper.step(from: 0.5, direction: .up, fine: false) == 0.5625)
-        #expect(BrightnessStepper.step(from: 0.5, direction: .down, fine: false) == 0.4375)
+    private func close(_ a: Double, _ b: Double) -> Bool { abs(a - b) < 1e-9 }
+
+    @Test func stepsInFourPercent() {
+        #expect(close(BrightnessStepper.step(from: 0.52, direction: .up, fine: false), 0.56))
+        #expect(close(BrightnessStepper.step(from: 0.52, direction: .down, fine: false), 0.48))
     }
 
-    @Test func fineStepsInSixtyFourths() {
-        #expect(BrightnessStepper.step(from: 0.5, direction: .up, fine: true) == 0.515625)
+    @Test func fineStepsInOnePercent() {
+        #expect(close(BrightnessStepper.step(from: 0.52, direction: .up, fine: true), 0.53))
+        #expect(close(BrightnessStepper.step(from: 0.52, direction: .down, fine: true), 0.51))
     }
 
     @Test func snapsOffGridValuesToTheNeighboringStep() {
-        // 0.53 sits between 0.5 and 0.5625.
-        #expect(BrightnessStepper.step(from: 0.53, direction: .up, fine: false) == 0.5625)
-        #expect(BrightnessStepper.step(from: 0.53, direction: .down, fine: false) == 0.5)
+        // 0.5 sits between 0.48 and 0.52.
+        #expect(close(BrightnessStepper.step(from: 0.5, direction: .up, fine: false), 0.52))
+        #expect(close(BrightnessStepper.step(from: 0.5, direction: .down, fine: false), 0.48))
     }
 
     @Test func toleratesFloatNoiseOnGridValues() {
-        // The built-in display reported exactly this; it must be treated as step 5.
-        #expect(BrightnessStepper.step(from: 0.3124999, direction: .up, fine: false) == 0.375)
-        #expect(BrightnessStepper.step(from: 0.3125001, direction: .down, fine: false) == 0.25)
+        // Float32 rounding of 40% must still count as exactly 40%.
+        #expect(close(BrightnessStepper.step(from: Double(Float(0.4)), direction: .up, fine: false), 0.44))
+        #expect(close(BrightnessStepper.step(from: 0.3999999, direction: .up, fine: false), 0.44))
+        #expect(close(BrightnessStepper.step(from: 0.4000001, direction: .down, fine: false), 0.36))
     }
 
     @Test func clampsAtTheEnds() {
         #expect(BrightnessStepper.step(from: 1, direction: .up, fine: false) == 1)
         #expect(BrightnessStepper.step(from: 0, direction: .down, fine: false) == 0)
-        #expect(BrightnessStepper.step(from: .nan, direction: .up, fine: false) == 0.0625)
+        #expect(close(BrightnessStepper.step(from: .nan, direction: .up, fine: false), 0.04))
     }
 
-    @Test func walksTheWholeRangeInSixteenPresses() {
+    @Test func walksTheWholeRangeInTwentyFivePresses() {
         var value = 0.0
-        for _ in 0..<16 {
+        for _ in 0..<BrightnessStepper.steps {
             value = BrightnessStepper.step(from: value, direction: .up, fine: false)
         }
         #expect(value == 1)
