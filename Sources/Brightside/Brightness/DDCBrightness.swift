@@ -5,7 +5,8 @@ import os
 /// Reads and writes a monitor's backlight over DDC/CI.
 ///
 /// DDC is slow (tens of milliseconds per message) and monitors reply "busy" when rushed, so all
-/// traffic runs on one serial queue. Writes coalesce: holding a brightness key or dragging a
+/// traffic, for every monitor and every worker, runs on one serial queue. A worker replaced after
+/// a reconnect therefore can't overlap with its successor. Writes coalesce: holding a brightness key or dragging a
 /// slider sends only the latest value once the bus is free, never a backlog.
 final class DDCBrightness: @unchecked Sendable {
     private struct State {
@@ -25,19 +26,21 @@ final class DDCBrightness: @unchecked Sendable {
     private static let readAttempts = 5
     private static let gapBetweenWrites: useconds_t = 20_000
 
+    private static let queue = DispatchQueue(label: "app.brightside.ddc", qos: .userInitiated)
+
     private let service: CFTypeRef
     private let displayID: DisplayID
-    private let queue: DispatchQueue
     private let state = OSAllocatedUnfairLock(initialState: State())
 
     init(service: CFTypeRef, displayID: DisplayID) {
         self.service = service
         self.displayID = displayID
-        queue = DispatchQueue(label: "app.brightside.ddc.\(displayID)", qos: .userInitiated)
     }
 
     /// Drops unsent writes and refuses new traffic, e.g. after a reconnect or wake may have
-    /// changed which monitor this channel reaches.
+    /// changed which monitor this channel reaches. Every transfer re-checks this, so a request
+    /// already under way stops at its next message; one I2C call already executing can't be
+    /// recalled.
     func invalidate() {
         state.withLock { state in
             state.invalidated = true
@@ -52,7 +55,7 @@ final class DDCBrightness: @unchecked Sendable {
     /// The monitor's current brightness in `0...1`, or nil if it didn't answer.
     func read() async -> Double? {
         await withCheckedContinuation { continuation in
-            queue.async { continuation.resume(returning: self.readNow()) }
+            Self.queue.async { continuation.resume(returning: self.readNow()) }
         }
     }
 
@@ -66,19 +69,20 @@ final class DDCBrightness: @unchecked Sendable {
             return !alreadyDraining
         }
         if shouldStart {
-            queue.async { self.drain() }
+            Self.queue.async { self.drain() }
         }
     }
 
     private func readNow() -> Double? {
         let request = DDC.getRequest(code: DDC.brightness)
         for attempt in 1...Self.readAttempts {
-            guard !isInvalidated else { return nil }
             for _ in 0..<Self.requestRepeats {
+                guard !isInvalidated else { return nil }
                 _ = IOAVServiceAPI.write(service, request)
                 usleep(Self.gapBetweenRequests)
             }
             usleep(Self.replyDelay)
+            guard !isInvalidated else { return nil }
             if let reply = IOAVServiceAPI.read(service, count: DDC.replyLength),
                 let reading = DDC.parseReply(reply, code: DDC.brightness)
             {
@@ -97,6 +101,7 @@ final class DDCBrightness: @unchecked Sendable {
             let request = DDC.setRequest(code: DDC.brightness, value: raw)
             var sent = false
             for _ in 0..<Self.requestRepeats {
+                guard !isInvalidated else { break }
                 sent = IOAVServiceAPI.write(service, request) || sent
                 usleep(Self.gapBetweenRequests)
             }
