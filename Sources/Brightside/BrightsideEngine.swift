@@ -11,6 +11,8 @@ final class BrightsideEngine {
         case off
         /// The user wants keys to follow the cursor, but Accessibility access isn't granted yet.
         case needsPermission
+        /// Access is granted, but macOS still refused the event tap.
+        case unavailable
         case active
     }
 
@@ -166,9 +168,6 @@ final class BrightsideEngine {
             refresh(duration: Self.softwareStepFade)
         }
         hud.show(level: next, displayName: display.name, on: screen)
-        Self.log.debug(
-            "display \(display.id): \(direction == .up ? "up" : "down", privacy: .public) to \(next, format: .fixed(precision: 3)) (\(display.control.title, privacy: .public), software dim \(display.softwareDimLevel, format: .fixed(precision: 2)))"
-        )
     }
 
     private func displayUnderCursor() -> ManagedDisplay? {
@@ -218,7 +217,7 @@ final class BrightsideEngine {
                 keyTap.stop()
                 keyTap.start()
             }
-            keyAccess = keyTap.isRunning ? .active : .needsPermission
+            keyAccess = keyTap.isRunning ? .active : .unavailable
         } else {
             keyTap.stop()
             keyAccess = .needsPermission
@@ -257,22 +256,29 @@ final class BrightsideEngine {
             }
         }
 
+        // Stop old DDC workers before any replacement can talk to a monitor.
+        let kept = displays.filter { display in
+            display.usesSystemControl && screens.contains { $0.id == display.id && $0.identity == display.identity }
+        }
+        for display in displays where !kept.contains(where: { $0 === display }) {
+            display.invalidate()
+        }
+
         var next: [ManagedDisplay] = []
         for screen in screens {
-            if let existing = displays.first(where: { $0.id == screen.id && $0.identity == screen.identity && $0.usesSystemControl }) {
+            if let existing = kept.first(where: { $0.id == screen.id }) {
                 next.append(existing)
                 continue
             }
+            let unique = screens.filter { $0.identity == screen.identity }.count == 1
             let display = ManagedDisplay(
-                id: screen.id, name: screen.name, identity: screen.identity, ddcService: serviceFor[screen.id], store: store)
+                id: screen.id, name: screen.name, identity: screen.identity, ddcService: serviceFor[screen.id],
+                remembersBrightness: unique, store: store)
             display.onExternalChange = { [weak self] in
                 self?.refresh(duration: 0)
                 self?.onChange?()
             }
             next.append(display)
-        }
-        for display in displays where !next.contains(where: { $0 === display }) {
-            display.invalidate()
         }
         displays = next
         updateKeyRouting()

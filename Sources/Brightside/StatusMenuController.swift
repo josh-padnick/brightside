@@ -33,11 +33,12 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
         guard let button = statusItem.button else { return }
         let settings = engine.settings
         let idle = !settings.keysFollowCursor && !settings.dimInactive
-        button.appearsDisabled = idle || engine.keyAccess == .needsPermission
+        button.appearsDisabled = idle || engine.keyAccess == .needsPermission || engine.keyAccess == .unavailable
         button.toolTip =
             switch engine.keyAccess {
             case .active: "Brightside: brightness keys follow your cursor"
             case .needsPermission: "Brightside needs Accessibility access to use the brightness keys"
+            case .unavailable: "Brightside couldn't take over the brightness keys"
             case .off: idle ? "Brightside is off" : "Brightside is dimming inactive displays"
             }
     }
@@ -73,6 +74,12 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
             hint.isEnabled = false
             hint.indentationLevel = 1
             menu.addItem(hint)
+        }
+        if engine.keyAccess == .unavailable {
+            let note = NSMenuItem(title: "Brightness keys unavailable; use fn + brightness keys", action: nil, keyEquivalent: "")
+            note.isEnabled = false
+            note.indentationLevel = 1
+            menu.addItem(note)
         }
 
         menu.addItem(.separator())

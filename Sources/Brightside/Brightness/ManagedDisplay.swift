@@ -50,6 +50,9 @@ final class ManagedDisplay {
     var onExternalChange: (() -> Void)?
 
     private let store: SettingsStore
+    /// False when another connected display has the same identity, so a saved level couldn't be
+    /// told apart; such displays keep their brightness for this session only.
+    private let remembersBrightness: Bool
     private var lastHardwareRead: TimeInterval = -.infinity
     /// Bumped on every `set`, so a read that started earlier can't overwrite a newer value.
     private var writeGeneration = 0
@@ -57,21 +60,26 @@ final class ManagedDisplay {
     private var refreshTask: Task<Void, Never>?
 
     /// `ddcService` is the DDC channel `DisplayServiceMatcher` assigned to this display, if any.
-    init(id: DisplayID, name: String, identity: DisplayIdentity, ddcService: CFTypeRef?, store: SettingsStore) {
+    init(
+        id: DisplayID, name: String, identity: DisplayIdentity, ddcService: CFTypeRef?, remembersBrightness: Bool,
+        store: SettingsStore
+    ) {
         self.id = id
         self.name = name
         self.identity = identity
         self.store = store
+        self.remembersBrightness = remembersBrightness
+        let remembered = remembersBrightness ? store.brightness(for: identity.key) : nil
 
         if DisplayServicesAPI.canChangeBrightness(id), let current = DisplayServicesAPI.brightness(id) {
             control = .system
             brightness = current
         } else if let ddcService {
             control = .probing(DDCBrightness(service: ddcService, displayID: id))
-            brightness = store.brightness(for: identity.key) ?? 1
+            brightness = remembered ?? 1
         } else {
             control = .software
-            brightness = store.brightness(for: identity.key) ?? 1
+            brightness = remembered ?? 1
         }
         Self.log.info(
             "display \(id): \(name, privacy: .private) \(identity.key, privacy: .private): \(self.control.title, privacy: .public)")
@@ -114,9 +122,9 @@ final class ManagedDisplay {
             DisplayServicesAPI.setBrightness(value, for: id)
         case .ddc(let ddc):
             ddc.write(ExtendedRange.backlight(for: value))
-            store.setBrightness(value, for: identity.key)
+            remember(value)
         case .probing, .software:
-            store.setBrightness(value, for: identity.key)
+            remember(value)
         }
     }
 
@@ -150,7 +158,13 @@ final class ManagedDisplay {
     }
 
     private func levelForBacklight(_ backlight: Double) -> Double {
-        ExtendedRange.level(forBacklight: backlight, remembered: store.brightness(for: identity.key))
+        ExtendedRange.level(forBacklight: backlight, remembered: remembersBrightness ? store.brightness(for: identity.key) : brightness)
+    }
+
+    private func remember(_ value: Double) {
+        if remembersBrightness {
+            store.setBrightness(value, for: identity.key)
+        }
     }
 
     /// Switches to DDC once the monitor proves it answers. Monitors that never answer reads
