@@ -109,3 +109,34 @@ import Testing
         #expect(lg.key == "7789-30471-172827")
     }
 }
+
+@Suite struct DDCTopologyTests {
+    private let lg = DisplayIdentity(vendor: 7789, model: 30471, serial: 172827)
+    private let dell = DisplayIdentity(vendor: 4268, model: 41234, serial: 1)
+
+    @Test func parsesOnlyExactCoprocessorNames() {
+        #expect(DDCTopology.coprocessorIndex(in: "dispext0", prefix: "dispext") == 0)
+        #expect(DDCTopology.coprocessorIndex(in: "dcpext12", prefix: "dcpext") == 12)
+        #expect(DDCTopology.coprocessorIndex(in: "dispext0:dcpav-service-epic:0", prefix: "dispext") == nil)
+        #expect(DDCTopology.coprocessorIndex(in: "dispext", prefix: "dispext") == nil)
+        #expect(DDCTopology.coprocessorIndex(in: "disp0", prefix: "dispext") == nil)
+        #expect(DDCTopology.coprocessorIndex(in: "dcpext٣", prefix: "dcpext") == nil)  // non-ASCII digit
+    }
+
+    @Test func pairsProxiesWithTheirCoprocessorsFramebuffer() {
+        // Registry order doesn't matter: each proxy finds its own coprocessor's framebuffer.
+        let pairs = DDCTopology.pair(framebuffers: [(1, dell), (0, lg)], proxies: [0, 1])
+        #expect(pairs == [lg, dell])
+    }
+
+    @Test func leavesProxiesWithoutAFramebufferUnpaired() {
+        #expect(DDCTopology.pair(framebuffers: [(0, lg)], proxies: [2]) == [nil])
+    }
+
+    @Test func refusesAnIndexClaimedTwice() {
+        // Two framebuffers on one coprocessor: ambiguous.
+        #expect(DDCTopology.pair(framebuffers: [(0, lg), (0, dell)], proxies: [0]) == [nil])
+        // Two proxies on one coprocessor: also ambiguous, for both.
+        #expect(DDCTopology.pair(framebuffers: [(0, lg)], proxies: [0, 0]) == [nil, nil])
+    }
+}

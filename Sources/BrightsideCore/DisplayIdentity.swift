@@ -60,3 +60,31 @@ public enum DisplayServiceMatcher {
         return result
     }
 }
+
+/// Pairs DDC proxies with framebuffers through the IORegistry topology.
+///
+/// On Apple Silicon, display coprocessor N drives framebuffer `dispextN` and owns the DDC proxy
+/// under `dcpextN`. An index claimed by more than one framebuffer or proxy is ambiguous and is
+/// left unpaired, so its monitor falls back to software dimming.
+public enum DDCTopology {
+    /// N from a registry entry name that is exactly `prefix` followed by digits:
+    /// "dispext0" -> 0, but "dispext0:dcpav-service-epic:0" -> nil.
+    public static func coprocessorIndex(in name: String, prefix: String) -> Int? {
+        guard name.hasPrefix(prefix) else { return nil }
+        let digits = name.dropFirst(prefix.count)
+        guard !digits.isEmpty, digits.allSatisfy({ $0.isASCII && $0.isNumber }) else { return nil }
+        return Int(digits)
+    }
+
+    /// For each proxy's coprocessor index, the identity of the monitor it reaches, or nil.
+    public static func pair(framebuffers: [(index: Int, identity: DisplayIdentity)], proxies: [Int]) -> [DisplayIdentity?] {
+        var identities: [Int: [DisplayIdentity]] = [:]
+        for framebuffer in framebuffers {
+            identities[framebuffer.index, default: []].append(framebuffer.identity)
+        }
+        return proxies.map { index in
+            guard proxies.filter({ $0 == index }).count == 1, let matches = identities[index], matches.count == 1 else { return nil }
+            return matches[0]
+        }
+    }
+}

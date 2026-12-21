@@ -65,24 +65,27 @@ enum IOAVServiceAPI {
     static func externalServices() -> [ExternalService] {
         guard let create, readI2C != nil, writeI2C != nil else { return [] }
 
-        var identities: [Int: DisplayIdentity] = [:]
+        var framebuffers: [(index: Int, identity: DisplayIdentity)] = []
         forEachService(matching: "IOMobileFramebufferShim") { framebuffer in
             guard let index = coprocessorIndex(parentOf: framebuffer, prefix: "dispext"),
                 let identity = framebufferIdentity(framebuffer)
             else { return }
-            identities[index] = identity
+            framebuffers.append((index, identity))
         }
 
-        var services: [ExternalService] = []
+        var proxies: [(index: Int, service: CFTypeRef)] = []
         forEachService(matching: "DCPAVServiceProxy") { proxy in
             guard property(proxy, "Location") as? String == "External",
                 let index = coprocessorIndex(ancestorOf: proxy, prefix: "dcpext"),
-                let identity = identities[index],
                 let service = create(kCFAllocatorDefault, proxy)?.takeRetainedValue()
             else { return }
-            services.append(ExternalService(identity: identity, service: service))
+            proxies.append((index, service))
         }
-        return services
+
+        let identities = DDCTopology.pair(framebuffers: framebuffers, proxies: proxies.map(\.index))
+        return zip(proxies, identities).compactMap { proxy, identity in
+            identity.map { ExternalService(identity: $0, service: proxy.service) }
+        }
     }
 
     private static func forEachService(matching className: String, _ body: (io_registry_entry_t) -> Void) {
@@ -100,7 +103,7 @@ enum IOAVServiceAPI {
         var parent: io_registry_entry_t = 0
         guard IORegistryEntryGetParentEntry(entry, kIOServicePlane, &parent) == KERN_SUCCESS else { return nil }
         defer { IOObjectRelease(parent) }
-        return index(in: name(of: parent), prefix: prefix)
+        return DDCTopology.coprocessorIndex(in: name(of: parent), prefix: prefix)
     }
 
     /// N for the nearest ancestor named `<prefix>N`.
@@ -113,7 +116,7 @@ enum IOAVServiceAPI {
             guard IORegistryEntryGetParentEntry(current, kIOServicePlane, &parent) == KERN_SUCCESS else { return nil }
             IOObjectRelease(current)
             current = parent
-            if let index = index(in: name(of: current), prefix: prefix) {
+            if let index = DDCTopology.coprocessorIndex(in: name(of: current), prefix: prefix) {
                 return index
             }
         }
@@ -125,15 +128,6 @@ enum IOAVServiceAPI {
         guard IORegistryEntryGetName(entry, &buffer) == KERN_SUCCESS else { return "" }
         let bytes = buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }
         return String(decoding: bytes, as: UTF8.self)
-    }
-
-    /// `prefix` followed by digits only, e.g. "dispext0" -> 0. "dispext0:dcpav-service-epic:0"
-    /// doesn't count.
-    private static func index(in name: String, prefix: String) -> Int? {
-        guard name.hasPrefix(prefix) else { return nil }
-        let digits = name.dropFirst(prefix.count)
-        guard !digits.isEmpty, digits.allSatisfy(\.isASCII), digits.allSatisfy(\.isNumber) else { return nil }
-        return Int(digits)
     }
 
     static func write(_ service: CFTypeRef, _ bytes: [UInt8]) -> Bool {
