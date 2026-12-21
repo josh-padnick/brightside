@@ -4,16 +4,20 @@ import os
 
 /// Fades each display toward a target dim level (0 = untouched, 1 = black).
 ///
-/// Dimming uses the display's gamma table where possible (see `GammaChannel`). A display falls
-/// back to a click-through overlay window if it has no gamma table (AirPlay, Sidecar,
-/// DisplayLink), if a gamma write fails, or if another app keeps changing its gamma. Overlays
-/// can briefly drop out during full screen transitions, so they are only the fallback.
+/// Dimming goes through the display's gamma table where possible, via `GammaOwnership`, which
+/// never overwrites a table another app set. A display falls back to a click-through overlay
+/// window if it has no gamma table (AirPlay, Sidecar, DisplayLink), if a gamma write fails, or if
+/// another app keeps changing its gamma. Overlays can briefly drop out during full screen
+/// transitions, so they're only the fallback.
 @MainActor
 final class DisplayDimmer {
+    private typealias Gamma = GammaOwnership<CGGammaDisplay>
+
     private enum Mechanism {
-        /// The channel exists only while the display is dimmed.
-        case gamma(GammaChannel?)
-        case overlay(OverlayWindow)
+        case gamma(Gamma)
+        /// `residual` is gamma dimming that couldn't be released yet; the overlay compensates
+        /// for it so the two never add up, and releasing it is retried.
+        case overlay(OverlayWindow, residual: Gamma?)
     }
 
     private struct Dimmed {
@@ -26,8 +30,8 @@ final class DisplayDimmer {
         var fadeDuration: TimeInterval = 0
         /// Bumped on every overlay fade so an interrupted fade's completion can tell it's stale.
         var generation = 0
-        /// When another app overwrote our gamma, to detect a tug of war.
-        var readoptions: [TimeInterval] = []
+        /// When another app's gamma change was found, to detect a tug of war.
+        var conflicts: [TimeInterval] = []
 
         var isGammaFading: Bool {
             if case .gamma = mechanism { current != target } else { false }
@@ -36,13 +40,15 @@ final class DisplayDimmer {
 
     private static let log = Logger(subsystem: "app.brightside.Brightside", category: "dimmer")
     private static let frameInterval: TimeInterval = 1.0 / 60
-    /// More re-adoptions than this within `readoptionWindow` means another app is fighting over
-    /// the gamma table; Brightside then yields and uses an overlay instead.
-    private static let readoptionLimit = 3
-    private static let readoptionWindow: TimeInterval = 60
+    /// More conflicts than this within `conflictWindow` means another app is fighting over the
+    /// gamma table; Brightside then yields and uses an overlay.
+    private static let conflictLimit = 3
+    private static let conflictWindow: TimeInterval = 60
 
     private var displays: [DisplayID: Dimmed] = [:]
     private var screens: [DisplayID: NSScreen] = [:]
+    /// Gamma of displays that went away while dimmed and couldn't be released yet.
+    private var orphans: [Gamma] = []
     private var fadeTimer: Timer?
 
     /// Moves every display toward `levels[id]`. Calling this again with the same targets does
@@ -50,13 +56,15 @@ final class DisplayDimmer {
     func apply(levels: [DisplayID: Double], screens: [DisplayID: NSScreen], duration: TimeInterval) {
         self.screens = screens
         for id in displays.keys where screens[id] == nil {
-            release(displays.removeValue(forKey: id))
+            if let dimmed = displays.removeValue(forKey: id) {
+                release(dimmed)
+            }
         }
         let now = ProcessInfo.processInfo.systemUptime
         for (id, screen) in screens {
             let target = min(max(levels[id] ?? 0, 0), 1)
             var dimmed = displays[id] ?? Dimmed(mechanism: initialMechanism(for: id, screen: screen))
-            if case .overlay(let window) = dimmed.mechanism, window.frame != screen.frame {
+            if case .overlay(let window, _) = dimmed.mechanism, window.frame != screen.frame {
                 window.setFrame(screen.frame, display: false)
             }
             guard dimmed.target != target else {
@@ -72,37 +80,41 @@ final class DisplayDimmer {
                 dimmed.fadeStart = now
                 dimmed.fadeDuration = duration
                 displays[id] = dimmed
-            case .overlay(let window):
+            case .overlay(let window, let residual):
                 dimmed.generation += 1
                 displays[id] = dimmed
-                fadeOverlay(id: id, window: window, to: target, generation: dimmed.generation, duration: duration)
+                fadeOverlay(
+                    id: id, window: window, to: Self.overlayLevel(for: target, residual: residual), generation: dimmed.generation,
+                    duration: duration)
             }
         }
         stepGammaFades()
     }
 
-    /// Re-checks gamma that macOS or another app may have changed, e.g. after sleep. Called
-    /// periodically.
+    /// Re-checks gamma that macOS or another app may have changed (e.g. after sleep), and
+    /// retries releases that failed. Called periodically.
     func reassert() {
         let now = ProcessInfo.processInfo.systemUptime
         for (id, var dimmed) in displays {
-            guard case .gamma(let channel?) = dimmed.mechanism, !dimmed.isGammaFading else { continue }
-            switch channel.check() {
-            case .intact:
-                continue
-            case .readopted:
-                dimmed.readoptions = dimmed.readoptions.filter { now - $0 < Self.readoptionWindow } + [now]
+            switch dimmed.mechanism {
+            case .gamma(var gamma) where !dimmed.isGammaFading && gamma.ownsTable:
+                let result = dimmed.target == 0 ? release(&gamma) : gamma.check()
+                dimmed.mechanism = .gamma(gamma)
                 displays[id] = dimmed
-                if dimmed.readoptions.count > Self.readoptionLimit {
-                    Self.log.error("display \(id): another app keeps changing gamma; dimming with an overlay instead")
-                    fallBackToOverlay(id)
-                } else {
-                    Self.log.info("display \(id): gamma changed externally; re-applied dimming on top")
-                }
-            case .failed:
-                Self.log.error("display \(id): gamma unavailable; dimming with an overlay instead")
-                fallBackToOverlay(id)
+                handle(result, for: id, at: now)
+            case .overlay(let window, var residual?):
+                guard Self.finishRelease(&residual) else { continue }
+                dimmed.mechanism = .overlay(window, residual: nil)
+                dimmed.generation += 1
+                displays[id] = dimmed
+                fadeOverlay(id: id, window: window, to: dimmed.target, generation: dimmed.generation, duration: 0)
+            default:
+                continue
             }
+        }
+        orphans = orphans.filter { orphan in
+            var orphan = orphan
+            return !Self.finishRelease(&orphan)
         }
     }
 
@@ -111,75 +123,111 @@ final class DisplayDimmer {
         fadeTimer?.invalidate()
         fadeTimer = nil
         for id in Array(displays.keys) {
-            release(displays.removeValue(forKey: id))
+            if let dimmed = displays.removeValue(forKey: id) {
+                release(dimmed)
+            }
         }
     }
 
     // MARK: Mechanisms
 
     private func initialMechanism(for id: DisplayID, screen: NSScreen) -> Mechanism {
-        if CGDisplayGammaTableCapacity(id) > 1 {
-            return .gamma(nil)
+        if CGGammaDisplay.isSupported(id) {
+            return .gamma(Gamma(display: CGGammaDisplay(id: id)))
         }
         Self.log.info("display \(id): no gamma table, dimming with an overlay")
-        return .overlay(OverlayWindow(frame: screen.frame))
+        return .overlay(OverlayWindow(frame: screen.frame), residual: nil)
     }
 
-    private func release(_ dimmed: Dimmed?) {
-        switch dimmed?.mechanism {
-        case .gamma(let channel): channel?.release()
-        case .overlay(let window): window.close()
-        case nil: break
+    /// Releases gamma, keeping it for a later retry if the table can't be read or restored.
+    private func release(_ gamma: inout Gamma) -> Gamma.ApplyResult {
+        Self.finishRelease(&gamma) ? .applied : .failed
+    }
+
+    /// True when nothing is owned any more.
+    private static func finishRelease(_ gamma: inout Gamma) -> Bool {
+        switch gamma.release() {
+        case .restored, .leftExternalTable, .nothingToRelease: true
+        case .retry: false
         }
     }
 
-    /// Switches a display to an overlay at its current level, then continues to its target.
+    private func release(_ dimmed: Dimmed) {
+        switch dimmed.mechanism {
+        case .gamma(var gamma):
+            if !Self.finishRelease(&gamma) {
+                orphans.append(gamma)
+            }
+        case .overlay(let window, let residual):
+            window.close()
+            if var residual, !Self.finishRelease(&residual) {
+                orphans.append(residual)
+            }
+        }
+    }
+
+    private func handle(_ result: Gamma.ApplyResult, for id: DisplayID, at now: TimeInterval) {
+        switch result {
+        case .applied:
+            break
+        case .rebased:
+            guard var dimmed = displays[id] else { return }
+            dimmed.conflicts = dimmed.conflicts.filter { now - $0 < Self.conflictWindow } + [now]
+            displays[id] = dimmed
+            if dimmed.conflicts.count > Self.conflictLimit {
+                Self.log.error("display \(id): another app keeps changing gamma; dimming with an overlay instead")
+                fallBackToOverlay(id)
+            } else {
+                Self.log.info("display \(id): gamma changed externally; dimming on top of the new table")
+            }
+        case .failed:
+            Self.log.error("display \(id): gamma unavailable; dimming with an overlay instead")
+            fallBackToOverlay(id)
+        }
+    }
+
+    /// Switches a display to an overlay, compensating for any gamma dimming that couldn't be
+    /// released yet.
     private func fallBackToOverlay(_ id: DisplayID) {
-        guard var dimmed = displays[id], case .gamma(let channel) = dimmed.mechanism, let screen = screens[id] else { return }
-        channel?.release()
+        guard var dimmed = displays[id], case .gamma(var gamma) = dimmed.mechanism, let screen = screens[id] else { return }
+        let residual: Gamma? = Self.finishRelease(&gamma) ? nil : gamma
         let window = OverlayWindow(frame: screen.frame)
-        dimmed.mechanism = .overlay(window)
+        dimmed.mechanism = .overlay(window, residual: residual)
         dimmed.generation += 1
         displays[id] = dimmed
-        fadeOverlay(id: id, window: window, to: dimmed.current, generation: dimmed.generation, duration: 0)
-        if dimmed.target != dimmed.current {
-            dimmed.generation += 1
-            displays[id] = dimmed
-            fadeOverlay(id: id, window: window, to: dimmed.target, generation: dimmed.generation, duration: dimmed.fadeDuration)
-        }
+        fadeOverlay(
+            id: id, window: window, to: Self.overlayLevel(for: dimmed.target, residual: residual), generation: dimmed.generation,
+            duration: 0)
+    }
+
+    /// The overlay level that, on top of `residual` gamma dimming, darkens to `target` overall.
+    private static func overlayLevel(for target: Double, residual: Gamma?) -> Double {
+        let remaining = residual?.level ?? 0
+        guard remaining > 0 else { return target }
+        guard remaining < target else { return 0 }
+        return 1 - (1 - target) / (1 - remaining)
     }
 
     // MARK: Gamma fades
 
     /// Advances every gamma fade by one frame, and keeps a frame timer running while any fade is
-    /// in progress. The channel is claimed when dimming starts and released at zero.
+    /// in progress. Each frame verifies the table is still Brightside's before writing.
     private func stepGammaFades() {
         let now = ProcessInfo.processInfo.systemUptime
-        var failed: [DisplayID] = []
+        var results: [(DisplayID, Gamma.ApplyResult)] = []
         for (id, var dimmed) in displays {
-            guard case .gamma(var channel) = dimmed.mechanism, dimmed.isGammaFading else { continue }
+            guard case .gamma(var gamma) = dimmed.mechanism, dimmed.isGammaFading else { continue }
             let progress = dimmed.fadeDuration > 0 ? min((now - dimmed.fadeStart) / dimmed.fadeDuration, 1) : 1
             let level = progress >= 1 ? dimmed.target : dimmed.fadeFrom + (dimmed.target - dimmed.fadeFrom) * Self.easeInOut(progress)
-
-            if level == 0 {
-                channel?.release()
-                channel = nil
-            } else {
-                if channel == nil {
-                    channel = GammaChannel(display: id)
-                }
-                guard let channel, channel.apply(level: level) else {
-                    failed.append(id)
-                    continue
-                }
-            }
+            // At zero, give the table back; a failed release is retried by `reassert`.
+            let result = level == 0 ? release(&gamma).ignoringFailure : gamma.apply(level: level)
             dimmed.current = level
-            dimmed.mechanism = .gamma(channel)
+            dimmed.mechanism = .gamma(gamma)
             displays[id] = dimmed
+            results.append((id, result))
         }
-        for id in failed {
-            Self.log.error("display \(id): gamma write failed; dimming with an overlay instead")
-            fallBackToOverlay(id)
+        for (id, result) in results {
+            handle(result, for: id, at: now)
         }
 
         let fading = displays.values.contains { $0.isGammaFading }
@@ -212,5 +260,12 @@ final class DisplayDimmer {
                 window.orderOut(nil)
             }
         }
+    }
+}
+
+extension GammaOwnership.ApplyResult {
+    /// A release that will be retried isn't a reason to abandon gamma.
+    fileprivate var ignoringFailure: Self {
+        self == .failed ? .applied : self
     }
 }
