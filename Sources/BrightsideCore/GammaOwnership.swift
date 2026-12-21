@@ -129,3 +129,46 @@ public struct GammaOwnership<Display: GammaDisplay> {
         level = 0
     }
 }
+
+/// Hands gamma ownership from one owner to the next for each display.
+///
+/// When the display list is rebuilt (after wake or a configuration change), each display gets a
+/// new owner. If the old owner couldn't give its table back, a fresh owner would read the
+/// still-dimmed table as its baseline and dim it again. Instead, an owner whose release must be
+/// retried is kept for its display and handed to that display's next owner, which continues from
+/// the true baseline.
+public struct GammaOwners<Display: GammaDisplay> {
+    private var pending: [DisplayID: GammaOwnership<Display>] = [:]
+
+    public init() {}
+
+    /// Displays with a release still to retry.
+    public var pendingDisplays: Set<DisplayID> { Set(pending.keys) }
+
+    /// The owner a display should use: its pending owner if one is waiting, else a new one.
+    public mutating func acquire(for id: DisplayID, display: Display) -> GammaOwnership<Display> {
+        pending.removeValue(forKey: id) ?? GammaOwnership(display: display)
+    }
+
+    /// Releases an owner, keeping it for its display if the release must be retried. Returns
+    /// whether nothing is owned any more.
+    @discardableResult
+    public mutating func release(_ owner: GammaOwnership<Display>, for id: DisplayID) -> Bool {
+        var owner = owner
+        switch owner.release() {
+        case .restored, .leftExternalTable, .nothingToRelease:
+            return true
+        case .retry:
+            pending[id] = owner
+            return false
+        }
+    }
+
+    /// Retries every pending release.
+    public mutating func retryPending() {
+        for (id, owner) in pending {
+            pending.removeValue(forKey: id)
+            release(owner, for: id)
+        }
+    }
+}

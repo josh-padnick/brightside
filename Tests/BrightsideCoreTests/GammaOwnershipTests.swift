@@ -156,3 +156,60 @@ private func top(_ table: GammaTable) -> Float { table.red.last! }
         #expect(gamma.check() == .applied)
     }
 }
+
+@Suite struct GammaOwnersTests {
+    @Test func aFailedReleaseDuringARebuildDoesNotCompound() {
+        let display = FakeDisplay(table: ramp())
+        var owners = GammaOwners<FakeDisplay>()
+        var first = owners.acquire(for: 5, display: display)
+        _ = first.apply(level: 0.5)
+
+        // A wake triggers a rebuild, and the restore fails transiently.
+        display.writeFails = true
+        let firstReleased = owners.release(first, for: 5)
+        #expect(!firstReleased)
+        display.writeFails = false
+
+        // The display's next owner continues from the true baseline instead of re-capturing
+        // the still-dimmed table.
+        var second = owners.acquire(for: 5, display: display)
+        #expect(second.level == 0.5)
+        #expect(second.apply(level: 0.5) == .applied)
+        #expect(abs(top(display.table) - 0.5) < 1e-6)
+
+        // And undimming brings back the original, not the dimmed table.
+        let secondReleased = owners.release(second, for: 5)
+        #expect(secondReleased)
+        #expect(display.table == ramp())
+    }
+
+    @Test func pendingReleasesAreRetried() {
+        let display = FakeDisplay(table: ramp())
+        var owners = GammaOwners<FakeDisplay>()
+        var owner = owners.acquire(for: 5, display: display)
+        _ = owner.apply(level: 0.5)
+        display.readFails = true
+        let released = owners.release(owner, for: 5)
+        #expect(!released)
+        #expect(owners.pendingDisplays == [5])
+        owners.retryPending()
+        #expect(owners.pendingDisplays == [5])
+        display.readFails = false
+        owners.retryPending()
+        #expect(owners.pendingDisplays.isEmpty)
+        #expect(display.table == ramp())
+    }
+
+    @Test func ownersForDifferentDisplaysAreIndependent() {
+        let a = FakeDisplay(table: ramp())
+        let b = FakeDisplay(table: ramp())
+        var owners = GammaOwners<FakeDisplay>()
+        var first = owners.acquire(for: 1, display: a)
+        _ = first.apply(level: 0.5)
+        a.writeFails = true
+        owners.release(first, for: 1)
+        let other = owners.acquire(for: 2, display: b)
+        #expect(!other.ownsTable)
+        #expect(owners.pendingDisplays == [1])
+    }
+}

@@ -47,8 +47,8 @@ final class DisplayDimmer {
 
     private var displays: [DisplayID: Dimmed] = [:]
     private var screens: [DisplayID: NSScreen] = [:]
-    /// Gamma of displays that went away while dimmed and couldn't be released yet.
-    private var orphans: [Gamma] = []
+    /// Hands a display's unreleased gamma to its next owner after a rebuild (see `GammaOwners`).
+    private var owners = GammaOwners<CGGammaDisplay>()
     private var fadeTimer: Timer?
 
     /// Moves every display toward `levels[id]`. Calling this again with the same targets does
@@ -57,13 +57,13 @@ final class DisplayDimmer {
         self.screens = screens
         for id in displays.keys where screens[id] == nil {
             if let dimmed = displays.removeValue(forKey: id) {
-                release(dimmed)
+                release(dimmed, for: id)
             }
         }
         let now = ProcessInfo.processInfo.systemUptime
         for (id, screen) in screens {
             let target = min(max(levels[id] ?? 0, 0), 1)
-            var dimmed = displays[id] ?? Dimmed(mechanism: initialMechanism(for: id, screen: screen))
+            var dimmed = displays[id] ?? newDimmed(for: id, screen: screen)
             if case .overlay(let window, _) = dimmed.mechanism, window.frame != screen.frame {
                 window.setFrame(screen.frame, display: false)
             }
@@ -112,10 +112,7 @@ final class DisplayDimmer {
                 continue
             }
         }
-        orphans = orphans.filter { orphan in
-            var orphan = orphan
-            return !Self.finishRelease(&orphan)
-        }
+        owners.retryPending()
     }
 
     /// Stops dimming every display, giving back any gamma table Brightside still owns.
@@ -124,19 +121,24 @@ final class DisplayDimmer {
         fadeTimer = nil
         for id in Array(displays.keys) {
             if let dimmed = displays.removeValue(forKey: id) {
-                release(dimmed)
+                release(dimmed, for: id)
             }
         }
     }
 
     // MARK: Mechanisms
 
-    private func initialMechanism(for id: DisplayID, screen: NSScreen) -> Mechanism {
+    /// A display's dimming state, continuing from any gamma its previous owner couldn't release.
+    private func newDimmed(for id: DisplayID, screen: NSScreen) -> Dimmed {
         if CGGammaDisplay.isSupported(id) {
-            return .gamma(Gamma(display: CGGammaDisplay(id: id)))
+            let gamma = owners.acquire(for: id, display: CGGammaDisplay(id: id))
+            var dimmed = Dimmed(mechanism: .gamma(gamma))
+            dimmed.current = gamma.level
+            dimmed.target = gamma.level
+            return dimmed
         }
         Self.log.info("display \(id): no gamma table, dimming with an overlay")
-        return .overlay(OverlayWindow(frame: screen.frame), residual: nil)
+        return Dimmed(mechanism: .overlay(OverlayWindow(frame: screen.frame), residual: nil))
     }
 
     /// Releases gamma, keeping it for a later retry if the table can't be read or restored.
@@ -152,16 +154,14 @@ final class DisplayDimmer {
         }
     }
 
-    private func release(_ dimmed: Dimmed) {
+    private func release(_ dimmed: Dimmed, for id: DisplayID) {
         switch dimmed.mechanism {
-        case .gamma(var gamma):
-            if !Self.finishRelease(&gamma) {
-                orphans.append(gamma)
-            }
+        case .gamma(let gamma):
+            owners.release(gamma, for: id)
         case .overlay(let window, let residual):
             window.close()
-            if var residual, !Self.finishRelease(&residual) {
-                orphans.append(residual)
+            if let residual {
+                owners.release(residual, for: id)
             }
         }
     }
