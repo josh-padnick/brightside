@@ -129,6 +129,14 @@ private final class BrightnessHUDView: NSView {
         if #available(macOS 26, *) {
             let glass = NSGlassEffectView(frame: bounds)
             glass.cornerRadius = radius
+            // Clear glass with a faint light tint lets the screen show through like the native
+            // indicator does; regular glass reads as nearly solid. The light appearance gets a
+            // stronger tint so its dark sun and bar stay legible over dark content.
+            glass.style = .clear
+            glass.tintColor = NSColor(name: nil) { appearance in
+                let dark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+                return NSColor.white.withAlphaComponent(dark ? 0.12 : 0.45)
+            }
             glass.contentView = background
             glass.autoresizingMask = [.width, .height]
             addSubview(glass)
