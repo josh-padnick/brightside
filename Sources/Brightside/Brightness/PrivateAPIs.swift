@@ -56,35 +56,84 @@ enum IOAVServiceAPI {
         let service: CFTypeRef
     }
 
-    /// Walks the IORegistry in order. Each external `DCPAVServiceProxy` belongs to the
-    /// framebuffer that precedes it, whose `ProductAttributes` say which monitor it drives.
+    /// Finds each external display's DDC channel and the identity of the monitor behind it.
+    ///
+    /// On Apple Silicon, display coprocessor N drives framebuffer `dispextN` and owns the DDC
+    /// proxy under `dcpextN`. Pairing by that shared index is structural, unlike relying on the
+    /// registry's iteration order. A proxy whose framebuffer can't be identified is skipped, so
+    /// its monitor falls back to software dimming.
     static func externalServices() -> [ExternalService] {
         guard let create, readI2C != nil, writeI2C != nil else { return [] }
-        var iterator: io_iterator_t = 0
-        let root = IORegistryGetRootEntry(kIOMainPortDefault)
-        defer { IOObjectRelease(root) }
-        guard
-            IORegistryEntryCreateIterator(root, kIOServicePlane, IOOptionBits(kIORegistryIterateRecursively), &iterator)
-                == KERN_SUCCESS
-        else { return [] }
-        defer { IOObjectRelease(iterator) }
+
+        var identities: [Int: DisplayIdentity] = [:]
+        forEachService(matching: "IOMobileFramebufferShim") { framebuffer in
+            guard let index = coprocessorIndex(parentOf: framebuffer, prefix: "dispext"),
+                let identity = framebufferIdentity(framebuffer)
+            else { return }
+            identities[index] = identity
+        }
 
         var services: [ExternalService] = []
-        var framebuffer: DisplayIdentity?
-        while case let entry = IOIteratorNext(iterator), entry != 0 {
-            defer { IOObjectRelease(entry) }
-            if let identity = framebufferIdentity(entry) {
-                framebuffer = identity
-            } else if IOObjectConformsTo(entry, "DCPAVServiceProxy") != 0,
-                property(entry, "Location") as? String == "External",
-                let identity = framebuffer,
-                let service = create(kCFAllocatorDefault, entry)?.takeRetainedValue()
-            {
-                services.append(ExternalService(identity: identity, service: service))
-                framebuffer = nil
-            }
+        forEachService(matching: "DCPAVServiceProxy") { proxy in
+            guard property(proxy, "Location") as? String == "External",
+                let index = coprocessorIndex(ancestorOf: proxy, prefix: "dcpext"),
+                let identity = identities[index],
+                let service = create(kCFAllocatorDefault, proxy)?.takeRetainedValue()
+            else { return }
+            services.append(ExternalService(identity: identity, service: service))
         }
         return services
+    }
+
+    private static func forEachService(matching className: String, _ body: (io_registry_entry_t) -> Void) {
+        var iterator: io_iterator_t = 0
+        guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching(className), &iterator) == KERN_SUCCESS else { return }
+        defer { IOObjectRelease(iterator) }
+        while case let entry = IOIteratorNext(iterator), entry != 0 {
+            body(entry)
+            IOObjectRelease(entry)
+        }
+    }
+
+    /// N for a framebuffer whose direct parent is named `<prefix>N`.
+    private static func coprocessorIndex(parentOf entry: io_registry_entry_t, prefix: String) -> Int? {
+        var parent: io_registry_entry_t = 0
+        guard IORegistryEntryGetParentEntry(entry, kIOServicePlane, &parent) == KERN_SUCCESS else { return nil }
+        defer { IOObjectRelease(parent) }
+        return index(in: name(of: parent), prefix: prefix)
+    }
+
+    /// N for the nearest ancestor named `<prefix>N`.
+    private static func coprocessorIndex(ancestorOf entry: io_registry_entry_t, prefix: String) -> Int? {
+        var current = entry
+        IOObjectRetain(current)
+        defer { IOObjectRelease(current) }
+        for _ in 0..<16 {
+            var parent: io_registry_entry_t = 0
+            guard IORegistryEntryGetParentEntry(current, kIOServicePlane, &parent) == KERN_SUCCESS else { return nil }
+            IOObjectRelease(current)
+            current = parent
+            if let index = index(in: name(of: current), prefix: prefix) {
+                return index
+            }
+        }
+        return nil
+    }
+
+    private static func name(of entry: io_registry_entry_t) -> String {
+        var buffer = [CChar](repeating: 0, count: 128)  // io_name_t
+        guard IORegistryEntryGetName(entry, &buffer) == KERN_SUCCESS else { return "" }
+        let bytes = buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }
+        return String(decoding: bytes, as: UTF8.self)
+    }
+
+    /// `prefix` followed by digits only, e.g. "dispext0" -> 0. "dispext0:dcpav-service-epic:0"
+    /// doesn't count.
+    private static func index(in name: String, prefix: String) -> Int? {
+        guard name.hasPrefix(prefix) else { return nil }
+        let digits = name.dropFirst(prefix.count)
+        guard !digits.isEmpty, digits.allSatisfy(\.isASCII), digits.allSatisfy(\.isNumber) else { return nil }
+        return Int(digits)
     }
 
     static func write(_ service: CFTypeRef, _ bytes: [UInt8]) -> Bool {
@@ -101,8 +150,7 @@ enum IOAVServiceAPI {
     }
 
     private static func framebufferIdentity(_ entry: io_registry_entry_t) -> DisplayIdentity? {
-        guard IOObjectConformsTo(entry, "IOMobileFramebuffer") != 0 || IOObjectConformsTo(entry, "IOMobileFramebufferShim") != 0,
-            let attributes = property(entry, "DisplayAttributes") as? [String: Any],
+        guard let attributes = property(entry, "DisplayAttributes") as? [String: Any],
             let product = attributes["ProductAttributes"] as? [String: Any],
             let vendor = product["LegacyManufacturerID"] as? NSNumber,
             let model = product["ProductID"] as? NSNumber

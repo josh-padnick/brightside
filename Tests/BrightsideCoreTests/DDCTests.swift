@@ -79,6 +79,27 @@ import Testing
         #expect(DisplayServiceMatcher.assign([a, b], to: [b]) == [nil, 0])
     }
 
+    @Test func refusesDuplicateKnownSerials() {
+        // Two displays claiming the same full identity can't be told apart.
+        #expect(DisplayServiceMatcher.assign([lg, lg], to: [lg]) == [nil, nil])
+        // Two channels claiming the same identity: also ambiguous.
+        #expect(DisplayServiceMatcher.assign([lg], to: [lg, lg]) == [nil])
+    }
+
+    @Test func refusesASerialLessDisplayWithSeveralCandidates() {
+        let noSerial = DisplayIdentity(vendor: 7789, model: 30471, serial: 0)
+        let a = DisplayIdentity(vendor: 7789, model: 30471, serial: 1)
+        let b = DisplayIdentity(vendor: 7789, model: 30471, serial: 2)
+        #expect(DisplayServiceMatcher.assign([noSerial], to: [a, b]) == [nil])
+    }
+
+    @Test func fallsBackForTheRemainingPairAfterAnExactMatch() {
+        // One unit matches exactly; the other has no serial and is the only one left.
+        let noSerial = DisplayIdentity(vendor: 7789, model: 30471, serial: 0)
+        let channelWithoutSerial = DisplayIdentity(vendor: 7789, model: 30471, serial: 0)
+        #expect(DisplayServiceMatcher.assign([lg, noSerial], to: [channelWithoutSerial, lg]) == [1, 0])
+    }
+
     @Test func findsNothingForAnUnknownMonitor() {
         #expect(DisplayServiceMatcher.assign([lg], to: []) == [nil])
         #expect(DisplayServiceMatcher.assign([lg], to: [DisplayIdentity(vendor: 1, model: 2, serial: 3)]) == [nil])
