@@ -80,3 +80,39 @@ public enum BrightnessStepper {
         return min(max(next / count, 0), 1)
     }
 }
+
+/// Decides who owns each brightness key press, so a press's repeats and release always go to
+/// the same place as its key-down.
+public struct KeyOwnership: Sendable {
+    public enum Decision: Equatable, Sendable {
+        /// Brightside adjusts this display and swallows the event.
+        case brightside(DisplayID)
+        /// The event passes through to macOS.
+        case system
+    }
+
+    private var owners: [BrightnessDirection: Decision] = [:]
+
+    public init() {}
+
+    /// Routes one key event. `target` gives the display Brightside should handle a new press
+    /// for, or nil to leave it to macOS; it is only consulted on a fresh key-down.
+    ///
+    /// Repeats and releases follow the key-down's decision even if the cursor moved or routing
+    /// was switched off since. A repeat or release whose key-down wasn't seen (e.g. the tap
+    /// started mid-press) passes through, since its key-down already went to macOS.
+    public mutating func route(_ press: BrightnessKeyPress, target: () -> DisplayID?) -> Decision {
+        if press.isDown, !press.isRepeat {
+            owners[press.direction] = target().map(Decision.brightside) ?? .system
+        }
+        let decision = owners[press.direction] ?? .system
+        if !press.isDown {
+            owners[press.direction] = nil
+        }
+        return decision
+    }
+
+    public mutating func reset() {
+        owners.removeAll()
+    }
+}
