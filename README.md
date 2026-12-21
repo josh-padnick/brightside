@@ -1,6 +1,6 @@
 # Brightside
 
-**Your brightness keys follow your cursor.** Point at your external monitor and the keyboard's brightness keys change the monitor. Point at your laptop and they change the laptop, exactly as macOS always has. Optionally, every display except the one you're using dims down.
+**Your brightness keys follow your cursor.** Point at your external monitor and the keyboard's brightness keys change the monitor. Point at your laptop and macOS handles them as it always has (unless a second Apple display is connected; see below). Optionally, every display except the one you're using dims down.
 
 ## Install
 
@@ -12,7 +12,7 @@ make install     # tests, builds, copies to /Applications and launches
 
 The first launch asks for **Accessibility** access, which macOS requires before an app can take over the brightness keys. Turn on Brightside in System Settings > Privacy & Security > Accessibility. Brightside notices within a couple of seconds; no restart needed.
 
-Without that permission, **fn + the brightness keys** still control the display under the cursor. They're ordinary keyboard shortcuts (F1 and F2), which need no permission. Brightside only claims F1 and F2 while the cursor is on a display it handles, so they keep working as F1 and F2 on the laptop.
+Without that permission, **fn + the brightness keys** still control the display under the cursor. They're ordinary keyboard shortcuts (F1 and F2), which need no permission. Brightside only claims F1 and F2 while the cursor is on a display it handles, so they keep working as F1 and F2 elsewhere. If access is granted but macOS still refuses to let Brightside intercept the keys, the menu says so, and fn + brightness keys keep working.
 
 Builds are ad-hoc signed, so macOS ties Accessibility access to that exact binary. After rebuilding, grant access again: reset the old entry with `tccutil reset Accessibility app.brightside.Brightside`, then turn Brightside back on. To keep the grant across rebuilds, build with `SIGNING_IDENTITY="Apple Development: …" make install` using a code-signing identity you control (see [Security](#security)).
 
@@ -51,7 +51,7 @@ The menu bar sun opens a menu with:
 2. **DDC/CI** over the Apple Silicon I2C bus (`IOAVService`): most external monitors. Each DDC channel is paired with its monitor through the IORegistry (display coprocessor `dcpextN` drives framebuffer `dispextN`), then matched to connected displays one to one by EDID vendor, model and serial. Conflicting serials never match, and identical monitors without serials stay on software dimming rather than guess. DDC is only used after the monitor answers a read. All DDC traffic is serialized, a held key sends only the latest value, and channels are re-matched after waking or reconnecting.
 3. **Software**: Brightside darkens the picture itself.
 
-**Software dimming**, used below a monitor's backlight minimum, for monitors without DDC, and for inactive-display dimming, scales the display's gamma table. That happens in the display pipeline after everything is composited, so full screen transitions, Spaces and Mission Control can't interrupt it, and screenshots and screen sharing aren't dimmed. Brightside only takes a display's gamma table while dimming it, and on release restores it only if nothing else has changed it since. If another app keeps changing it, Brightside yields and uses an overlay window instead, as it does for displays without a gamma table (AirPlay, Sidecar, DisplayLink). When Brightside exits, even by crashing, macOS resets gamma to the display's calibrated profile, so a display isn't left dark; that reset also clears any other app's gamma adjustments, which those apps typically re-apply.
+**Software dimming**, used below a monitor's backlight minimum, for monitors without DDC, and for inactive-display dimming, scales the display's gamma table. That happens in the display pipeline after everything is composited, so full screen transitions, Spaces and Mission Control can't interrupt it, and screenshots and screen sharing aren't dimmed. Brightside only takes a display's gamma table while dimming it. Before every change it checks the table is still the one it wrote; if another app changed it, Brightside dims on top of that app's table instead of overwriting it, and on release restores only a table it still owns. If another app keeps changing it, or a gamma write fails, Brightside yields and uses an overlay window instead, as it does for displays without a gamma table (AirPlay, Sidecar, DisplayLink). On quit, Brightside restores the tables it owns. If it crashes instead, macOS's own reset of gamma to the display's calibrated profile when a process exits is what undoes the dimming; that behavior is macOS's, observed on current versions rather than guaranteed by Brightside, and it also clears other apps' gamma adjustments, which those apps typically re-apply.
 
 These are private macOS interfaces (DisplayServices, IOAVService), the same ones MonitorControl and Lunar use. Brightside looks them up at runtime and falls back gracefully if a future macOS removes them.
 
@@ -74,7 +74,7 @@ Logs show which control each display uses, DDC traffic, key routing and every fa
 log stream --level debug --predicate 'subsystem == "app.brightside.Brightside"'
 ```
 
-- **Keys still change the laptop while pointing at the monitor:** Brightside doesn't have Accessibility access, often because it was rebuilt since access was granted. The menu shows **Allow Accessibility Access…** until it does. Run `tccutil reset Accessibility app.brightside.Brightside` and grant it again.
+- **Keys still change the laptop while pointing at the monitor:** check the Brightside menu. **Allow Accessibility Access…** means access is missing, often because Brightside was rebuilt since it was granted: run `tccutil reset Accessibility app.brightside.Brightside` and grant it again. **Brightness keys unavailable** means access is granted but macOS refused the key interception; fn + brightness keys still work, and quitting and reopening Brightside usually helps.
 - **A monitor uses software dimming instead of its backlight:** it didn't answer DDC. Check that DDC/CI is enabled in the monitor's own menu, and prefer USB-C or DisplayPort over HDMI.
 - **The menu bar icon is missing** on a MacBook with a notch: the menu bar may be too full. Quit a few other menu bar apps or hold ⌘ and drag icons to reorder them.
 
