@@ -29,7 +29,7 @@ Builds are ad-hoc signed, so macOS ties Accessibility access to that exact binar
 
 Press the brightness keys with the cursor on whichever display you want to change.
 
-- **Laptop display:** Brightside steps aside and macOS handles the key natively, with its own indicator and auto-brightness behavior.
+- **Laptop display:** Brightside steps aside and macOS handles the key natively, with its own indicator and auto-brightness behavior. (If another Apple display, such as a Studio Display, is also connected, Brightside routes the laptop's keys too, since macOS might otherwise adjust the other Apple display.)
 - **External monitor:** Brightside changes the monitor's real backlight over DDC/CI, in steps of 4% (1% with Option-Shift held), finer than macOS's 6.25%, and shows a brightness indicator styled after the native one, on that monitor.
 - **Darker than the monitor allows:** many monitors are still bright at 0% backlight, so the bottom 6 steps keep the backlight at 0 and darken further in software, down to 15% of the monitor's minimum. Brightside's percentages therefore cover the whole range: its 24% is the monitor's own 0%.
 - **A monitor without DDC support** (some HDMI connections, DisplayLink, AirPlay): Brightside darkens the picture in software instead.
@@ -43,15 +43,15 @@ The menu bar sun opens a menu with:
 
 ## How it works
 
-**Key routing.** An event tap sees the brightness keys before the system does. If the cursor is on the laptop's display, the key passes through untouched. Otherwise Brightside swallows the key and adjusts the display under the cursor. Which display owns a key press is decided at key-down, so its repeats and release always go to the same place. The tap runs on its own thread and never waits on the rest of the app, so it can't delay anyone's typing.
+**Key routing.** An event tap sees keyboard events before the system does and classifies each one by its key code alone. Anything other than the two brightness keys passes through unchanged. A brightness key over the laptop's display passes through too, apart from the multiple-Apple-display case above. Otherwise Brightside swallows the key and adjusts the display under the cursor. Which display owns a key press is decided at key-down, so its repeats and release always go to the same place. The tap runs on its own thread and never waits on the rest of the app.
 
 **Brightness control**, per display, in order of preference:
 
 1. **System** (DisplayServices): Apple displays, including Studio Display and Pro Display XDR.
-2. **DDC/CI** over the Apple Silicon I2C bus (`IOAVService`): most external monitors. Brightside matches monitors to DDC channels one to one by EDID vendor, model and serial, refuses matches whose serial numbers conflict, and leaves identical monitors without serials on software dimming rather than guess. It only uses DDC after the monitor answers a read. Writes are queued so a held key sends only the latest value, and channels are re-matched after waking or reconnecting.
+2. **DDC/CI** over the Apple Silicon I2C bus (`IOAVService`): most external monitors. Each DDC channel is paired with its monitor through the IORegistry (display coprocessor `dcpextN` drives framebuffer `dispextN`), then matched to connected displays one to one by EDID vendor, model and serial. Conflicting serials never match, and identical monitors without serials stay on software dimming rather than guess. DDC is only used after the monitor answers a read. All DDC traffic is serialized, a held key sends only the latest value, and channels are re-matched after waking or reconnecting.
 3. **Software**: Brightside darkens the picture itself.
 
-**Software dimming**, used below a monitor's backlight minimum, for monitors without DDC, and for inactive-display dimming, scales the display's gamma table. That happens in the display pipeline after everything is composited, so full screen transitions, Spaces and Mission Control can't interrupt it, and screenshots and screen sharing aren't dimmed. macOS restores the original gamma as soon as Brightside exits, even if it crashes, so a display can't be left stuck dark. Displays without a gamma table (AirPlay, Sidecar, DisplayLink) fall back to a click-through overlay window.
+**Software dimming**, used below a monitor's backlight minimum, for monitors without DDC, and for inactive-display dimming, scales the display's gamma table. That happens in the display pipeline after everything is composited, so full screen transitions, Spaces and Mission Control can't interrupt it, and screenshots and screen sharing aren't dimmed. Brightside only takes a display's gamma table while dimming it, and on release restores it only if nothing else has changed it since. If another app keeps changing it, Brightside yields and uses an overlay window instead, as it does for displays without a gamma table (AirPlay, Sidecar, DisplayLink). When Brightside exits, even by crashing, macOS resets gamma to the display's calibrated profile, so a display isn't left dark; that reset also clears any other app's gamma adjustments, which those apps typically re-apply.
 
 These are private macOS interfaces (DisplayServices, IOAVService), the same ones MonitorControl and Lunar use. Brightside looks them up at runtime and falls back gracefully if a future macOS removes them.
 
@@ -82,7 +82,7 @@ log stream --level debug --predicate 'subsystem == "app.brightside.Brightside"'
 
 Accessibility access lets an app watch and alter all keyboard and mouse input, so treat Brightside like any app you grant it to:
 
-- **What it does with that access:** its event tap only acts on the two brightness keys. Every other event passes through untouched, unread and unlogged. It makes no network connections and has no IPC or URL interfaces.
+- **What it does with that access:** the event tap classifies each keyboard event by key code and passes everything except the two brightness keys through unchanged. No keystrokes are recorded or logged, brightness keys included. It makes no network connections and has no IPC or URL interfaces.
 - **Build only code you trust.** Review changes before building a new revision or a fork, since granting it Accessibility trusts whatever you built.
 - **Signing.** Ad-hoc builds bind the grant to the exact binary. If you set `SIGNING_IDENTITY`, use an identity whose private key is protected, such as an Apple Development certificate in your login keychain. Any program that can sign with that key can produce code macOS will treat as Brightside, including its Accessibility access.
 - **Removing it:** `make uninstall`, then `tccutil reset Accessibility app.brightside.Brightside` and `defaults delete app.brightside.Brightside`.
