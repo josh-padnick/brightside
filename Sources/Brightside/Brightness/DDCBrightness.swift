@@ -12,6 +12,8 @@ final class DDCBrightness: @unchecked Sendable {
         var maximum: UInt16 = 100
         var pending: UInt16?
         var draining = false
+        /// Set when the channel may no longer reach this monitor; nothing more is sent.
+        var invalidated = false
     }
 
     private static let log = Logger(subsystem: "app.brightside.Brightside", category: "ddc")
@@ -24,14 +26,27 @@ final class DDCBrightness: @unchecked Sendable {
     private static let gapBetweenWrites: useconds_t = 20_000
 
     private let service: CFTypeRef
-    private let name: String
+    private let displayID: DisplayID
     private let queue: DispatchQueue
     private let state = OSAllocatedUnfairLock(initialState: State())
 
-    init(service: CFTypeRef, name: String) {
+    init(service: CFTypeRef, displayID: DisplayID) {
         self.service = service
-        self.name = name
-        queue = DispatchQueue(label: "app.brightside.ddc.\(name)", qos: .userInitiated)
+        self.displayID = displayID
+        queue = DispatchQueue(label: "app.brightside.ddc.\(displayID)", qos: .userInitiated)
+    }
+
+    /// Drops unsent writes and refuses new traffic, e.g. after a reconnect or wake may have
+    /// changed which monitor this channel reaches.
+    func invalidate() {
+        state.withLock { state in
+            state.invalidated = true
+            state.pending = nil
+        }
+    }
+
+    private var isInvalidated: Bool {
+        state.withLock { $0.invalidated }
     }
 
     /// The monitor's current brightness in `0...1`, or nil if it didn't answer.
@@ -44,6 +59,7 @@ final class DDCBrightness: @unchecked Sendable {
     /// Queues `value` (in `0...1`) to be sent, replacing any value not yet sent.
     func write(_ value: Double) {
         let shouldStart = state.withLock { state in
+            guard !state.invalidated else { return false }
             state.pending = UInt16((min(max(value, 0), 1) * Double(state.maximum)).rounded())
             let alreadyDraining = state.draining
             state.draining = true
@@ -57,6 +73,7 @@ final class DDCBrightness: @unchecked Sendable {
     private func readNow() -> Double? {
         let request = DDC.getRequest(code: DDC.brightness)
         for attempt in 1...Self.readAttempts {
+            guard !isInvalidated else { return nil }
             for _ in 0..<Self.requestRepeats {
                 _ = IOAVServiceAPI.write(service, request)
                 usleep(Self.gapBetweenRequests)
@@ -66,12 +83,12 @@ final class DDCBrightness: @unchecked Sendable {
                 let reading = DDC.parseReply(reply, code: DDC.brightness)
             {
                 state.withLock { $0.maximum = reading.maximum }
-                Self.log.info("\(self.name, privacy: .public): read \(reading.current)/\(reading.maximum) on attempt \(attempt)")
+                Self.log.info("display \(self.displayID): read \(reading.current)/\(reading.maximum) on attempt \(attempt)")
                 return Double(reading.current) / Double(reading.maximum)
             }
             usleep(Self.retryDelay)
         }
-        Self.log.error("\(self.name, privacy: .public): no brightness reply after \(Self.readAttempts) attempts")
+        Self.log.error("display \(self.displayID): no brightness reply after \(Self.readAttempts) attempts")
         return nil
     }
 
@@ -83,14 +100,14 @@ final class DDCBrightness: @unchecked Sendable {
                 sent = IOAVServiceAPI.write(service, request) || sent
                 usleep(Self.gapBetweenRequests)
             }
-            Self.log.debug("\(self.name, privacy: .public): wrote \(raw) (\(sent ? "ok" : "failed", privacy: .public))")
+            Self.log.debug("display \(self.displayID): wrote \(raw) (\(sent ? "ok" : "failed", privacy: .public))")
             usleep(Self.gapBetweenWrites)
         }
     }
 
     private func takePending() -> UInt16? {
         state.withLock { state in
-            guard let pending = state.pending else {
+            guard !state.invalidated, let pending = state.pending else {
                 state.draining = false
                 return nil
             }

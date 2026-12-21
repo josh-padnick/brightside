@@ -9,23 +9,28 @@ import os
 /// 2. **DDC**: the monitor's own backlight over DDC/CI, once the monitor has answered a read.
 ///    The bottom of its range continues below the backlight's minimum with software dimming,
 ///    since many monitors are still bright at 0% (see `ExtendedRange`).
-/// 3. **Software**: Brightside's overlay darkens the picture. Works on anything.
+/// 3. **Software**: Brightside darkens the picture. Works on anything.
 @MainActor
 final class ManagedDisplay {
     enum Control {
         case system
+        /// A DDC channel was found but the monitor hasn't answered yet.
+        case probing(DDCBrightness)
         case ddc(DDCBrightness)
         case software
 
         var title: String {
             switch self {
             case .system: "System brightness"
+            case .probing: "Checking for monitor backlight control"
             case .ddc: "Monitor backlight (DDC)"
             case .software: "Software dimming"
             }
         }
     }
 
+    // Logs identify displays by their session-only CoreGraphics number. Names and EDID serials
+    // stay private so shared diagnostics don't identify hardware.
     private static let log = Logger(subsystem: "app.brightside.Brightside", category: "display")
     /// How old a DDC reading may get before entering the display re-reads it, in case someone
     /// used the monitor's own buttons.
@@ -45,34 +50,31 @@ final class ManagedDisplay {
     var onExternalChange: (() -> Void)?
 
     private let store: SettingsStore
-    private var ddcCandidate: DDCBrightness?
     private var lastHardwareRead: TimeInterval = -.infinity
     /// Bumped on every `set`, so a read that started earlier can't overwrite a newer value.
     private var writeGeneration = 0
     private var probeTask: Task<Void, Never>?
     private var refreshTask: Task<Void, Never>?
 
-    init(id: DisplayID, name: String, ddcServices: [IOAVServiceAPI.ExternalService], store: SettingsStore) {
+    /// `ddcService` is the DDC channel `DisplayServiceMatcher` assigned to this display, if any.
+    init(id: DisplayID, name: String, identity: DisplayIdentity, ddcService: CFTypeRef?, store: SettingsStore) {
         self.id = id
         self.name = name
+        self.identity = identity
         self.store = store
-        identity = DisplayIdentity(vendor: CGDisplayVendorNumber(id), model: CGDisplayModelNumber(id), serial: CGDisplaySerialNumber(id))
 
         if DisplayServicesAPI.canChangeBrightness(id), let current = DisplayServicesAPI.brightness(id) {
             control = .system
             brightness = current
+        } else if let ddcService {
+            control = .probing(DDCBrightness(service: ddcService, displayID: id))
+            brightness = store.brightness(for: identity.key) ?? 1
         } else {
             control = .software
             brightness = store.brightness(for: identity.key) ?? 1
-            if CGDisplayIsBuiltin(id) == 0,
-                let index = DisplayServiceMatcher.match(identity, in: ddcServices.map(\.identity))
-            {
-                ddcCandidate = DDCBrightness(service: ddcServices[index].service, name: name)
-            }
         }
         Self.log.info(
-            "\(name, privacy: .public) [\(self.identity.key, privacy: .public)]: \(self.control.title, privacy: .public)\(self.ddcCandidate == nil ? "" : ", probing DDC", privacy: .public)"
-        )
+            "display \(id): \(name, privacy: .private) \(identity.key, privacy: .private): \(self.control.title, privacy: .public)")
         probeDDC()
     }
 
@@ -80,19 +82,26 @@ final class ManagedDisplay {
         if case .system = control { true } else { false }
     }
 
-    /// How much Brightside's overlay darkens this display for its brightness, before any
-    /// inactive-display dimming.
-    var overlayLevel: Double {
+    /// How much Brightside darkens this display for its brightness, before any inactive-display
+    /// dimming.
+    var softwareDimLevel: Double {
         switch control {
         case .system: 0
-        case .ddc: ExtendedRange.overlay(for: brightness)
+        // While probing, assume DDC will answer, so confirming it changes nothing on screen.
+        case .probing, .ddc: ExtendedRange.overlay(for: brightness)
         case .software: DimPlanner.softwareLevel(for: brightness)
         }
     }
 
-    func cancelWork() {
+    /// Stops background work and drops any DDC writes not yet sent, e.g. when the display is
+    /// disconnected or its connection may have changed.
+    func invalidate() {
         probeTask?.cancel()
         refreshTask?.cancel()
+        switch control {
+        case .probing(let ddc), .ddc(let ddc): ddc.invalidate()
+        case .system, .software: break
+        }
     }
 
     /// Sets brightness (`0...1`) using this display's control method.
@@ -106,7 +115,7 @@ final class ManagedDisplay {
         case .ddc(let ddc):
             ddc.write(ExtendedRange.backlight(for: value))
             store.setBrightness(value, for: identity.key)
-        case .software:
+        case .probing, .software:
             store.setBrightness(value, for: identity.key)
         }
     }
@@ -135,7 +144,7 @@ final class ManagedDisplay {
                     onExternalChange?()
                 }
             }
-        case .software:
+        case .probing, .software:
             break
         }
     }
@@ -145,27 +154,37 @@ final class ManagedDisplay {
     }
 
     /// Switches to DDC once the monitor proves it answers. Monitors that never answer reads
-    /// usually ignore writes too, so they stay on software dimming instead of silently failing.
+    /// usually ignore writes too, so they fall back to software dimming instead of silently
+    /// failing.
     private func probeDDC() {
-        guard let ddc = ddcCandidate else { return }
+        guard case .probing(let ddc) = control else { return }
+        let id = id
         probeTask = Task { [weak self] in
             for delay in Self.ddcProbeDelays {
                 try? await Task.sleep(for: delay)
                 guard !Task.isCancelled else { return }
                 guard let reading = await ddc.read() else { continue }
                 guard let self, !Task.isCancelled else { return }
+                let generation = writeGeneration
                 control = .ddc(ddc)
-                brightness = levelForBacklight(reading)
                 lastHardwareRead = ProcessInfo.processInfo.systemUptime
+                if generation > 0 {
+                    // The user changed brightness while we were probing; send their choice.
+                    ddc.write(ExtendedRange.backlight(for: brightness))
+                } else {
+                    brightness = levelForBacklight(reading)
+                }
                 Self.log.info(
-                    "\(self.name, privacy: .public): using DDC, backlight at \(reading, format: .fixed(precision: 2)), level \(self.brightness, format: .fixed(precision: 3))"
+                    "display \(id): using DDC, backlight at \(reading, format: .fixed(precision: 2)), level \(self.brightness, format: .fixed(precision: 3))"
                 )
                 onExternalChange?()
                 return
             }
-            if let self {
-                Self.log.error("\(self.name, privacy: .public): DDC never answered, staying on software dimming")
-            }
+            guard let self, !Task.isCancelled else { return }
+            Self.log.error("display \(id): DDC never answered, using software dimming")
+            ddc.invalidate()
+            control = .software
+            onExternalChange?()
         }
     }
 }

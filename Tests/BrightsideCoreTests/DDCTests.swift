@@ -46,28 +46,42 @@ import Testing
 
 @Suite struct DisplayServiceMatcherTests {
     private let lg = DisplayIdentity(vendor: 7789, model: 30471, serial: 172827)
+    private let dell = DisplayIdentity(vendor: 4268, model: 41234, serial: 1)
 
     @Test func matchesExactly() {
-        let other = DisplayIdentity(vendor: 4268, model: 41234, serial: 1)
-        #expect(DisplayServiceMatcher.match(lg, in: [other, lg]) == 1)
+        #expect(DisplayServiceMatcher.assign([lg, dell], to: [dell, lg]) == [1, 0])
     }
 
-    @Test func acceptsAUniqueModelMatchWhenSerialsDisagree() {
+    @Test func acceptsAUniqueModelMatchWhenOneSideHasNoSerial() {
         let noSerial = DisplayIdentity(vendor: 7789, model: 30471, serial: 0)
-        #expect(DisplayServiceMatcher.match(lg, in: [noSerial]) == 0)
+        #expect(DisplayServiceMatcher.assign([lg], to: [noSerial]) == [0])
+        #expect(DisplayServiceMatcher.assign([noSerial], to: [lg]) == [0])
     }
 
-    @Test func refusesToGuessBetweenIdenticalMonitors() {
+    @Test func rejectsConflictingSerials() {
+        let otherUnit = DisplayIdentity(vendor: 7789, model: 30471, serial: 999)
+        #expect(DisplayServiceMatcher.assign([lg], to: [otherUnit]) == [nil])
+    }
+
+    @Test func neverGivesOneChannelToTwoDisplays() {
+        // Two identical monitors without serials, but only one exposes DDC.
         let twin = DisplayIdentity(vendor: 7789, model: 30471, serial: 0)
-        #expect(DisplayServiceMatcher.match(twin, in: [twin, twin]) == nil)
+        #expect(DisplayServiceMatcher.assign([twin, twin], to: [twin]) == [nil, nil])
+        // Two serial-less twins with two channels: still ambiguous which is which.
+        #expect(DisplayServiceMatcher.assign([twin, twin], to: [twin, twin]) == [nil, nil])
+    }
+
+    @Test func distinguishesIdenticalModelsBySerial() {
         let a = DisplayIdentity(vendor: 7789, model: 30471, serial: 1)
         let b = DisplayIdentity(vendor: 7789, model: 30471, serial: 2)
-        #expect(DisplayServiceMatcher.match(twin, in: [a, b]) == nil)
+        #expect(DisplayServiceMatcher.assign([a, b], to: [b, a]) == [1, 0])
+        // One unit's channel is missing: the other must not borrow a mismatched one.
+        #expect(DisplayServiceMatcher.assign([a, b], to: [b]) == [nil, 0])
     }
 
     @Test func findsNothingForAnUnknownMonitor() {
-        #expect(DisplayServiceMatcher.match(lg, in: []) == nil)
-        #expect(DisplayServiceMatcher.match(lg, in: [DisplayIdentity(vendor: 1, model: 2, serial: 3)]) == nil)
+        #expect(DisplayServiceMatcher.assign([lg], to: []) == [nil])
+        #expect(DisplayServiceMatcher.assign([lg], to: [DisplayIdentity(vendor: 1, model: 2, serial: 3)]) == [nil])
     }
 
     @Test func keyIsStable() {

@@ -15,7 +15,9 @@ final class BrightsideEngine {
     }
 
     private static let log = Logger(subsystem: "app.brightside.Brightside", category: "engine")
-    private static let permissionPollInterval: TimeInterval = 1.5
+    /// How often to re-check Accessibility access, the key tap and gamma, which can each change
+    /// behind Brightside's back.
+    private static let maintenanceInterval: TimeInterval = 2
     /// A key-driven change to software brightness gets a short fade so steps don't look jumpy.
     private static let softwareStepFade: TimeInterval = 0.12
 
@@ -28,7 +30,7 @@ final class BrightsideEngine {
     private var debouncer: FocusDebouncer
     private var deadlineTimer: Timer?
     private var scheduledDeadline: TimeInterval?
-    private var permissionTimer: Timer?
+    private var maintenanceTimer: Timer?
     private var observers: [(NotificationCenter, NSObjectProtocol)] = []
     private var lastCursorDisplay: DisplayID?
 
@@ -48,8 +50,8 @@ final class BrightsideEngine {
     }
 
     func start() {
-        keyTap = BrightnessKeyTap { [weak self] press, modifiers in
-            self?.handleBrightnessKey(press, modifiers: modifiers) ?? false
+        keyTap = BrightnessKeyTap { [weak self] id, direction, fine in
+            self?.adjust(displayID: id, direction, fine: fine)
         }
         functionKeys = FunctionKeyHotKeys { [weak self] direction, fine in
             self?.adjustDisplayUnderCursor(direction, fine: fine)
@@ -67,6 +69,16 @@ final class BrightsideEngine {
 
         updateKeyAccess(prompt: true)
         refresh()
+
+        let timer = Timer(timeInterval: Self.maintenanceInterval, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.updateKeyAccess(prompt: false)
+                self?.dimmer.reassert()
+            }
+        }
+        timer.tolerance = 0.5
+        RunLoop.main.add(timer, forMode: .common)
+        maintenanceTimer = timer
     }
 
     func stop() {
@@ -74,8 +86,8 @@ final class BrightsideEngine {
         tracker = nil
         keyTap?.stop()
         functionKeys?.isEnabled = false
-        permissionTimer?.invalidate()
-        permissionTimer = nil
+        maintenanceTimer?.invalidate()
+        maintenanceTimer = nil
         deadlineTimer?.invalidate()
         deadlineTimer = nil
         scheduledDeadline = nil
@@ -83,7 +95,7 @@ final class BrightsideEngine {
             center.removeObserver(token)
         }
         observers.removeAll()
-        displays.forEach { $0.cancelWork() }
+        displays.forEach { $0.invalidate() }
         dimmer.removeAll()
     }
 
@@ -103,6 +115,7 @@ final class BrightsideEngine {
         if keysChanged {
             updateKeyAccess(prompt: true)
             updateFunctionKeys()
+            updateKeyRouting()
         }
         // Dragging the level slider should track the slider exactly, not lag behind a fade.
         refresh(duration: onlyLevelChanged ? 0 : nil)
@@ -132,14 +145,10 @@ final class BrightsideEngine {
         }
     }
 
-    /// The brightness keys, seen by the event tap. Returns true to swallow the key.
-    private func handleBrightnessKey(_ press: BrightnessKeyPress, modifiers: NSEvent.ModifierFlags) -> Bool {
-        guard settings.keysFollowCursor, let display = displayUnderCursor(), !letSystemHandle(display) else { return false }
-        // Swallow releases too, so the system never sees half of a key press.
-        if press.isDown {
-            adjust(display, press.direction, fine: modifiers.contains(.option) && modifiers.contains(.shift))
-        }
-        return true
+    /// A brightness key the event tap claimed for `id`.
+    private func adjust(displayID id: DisplayID, _ direction: BrightnessDirection, fine: Bool) {
+        guard settings.keysFollowCursor, let display = displays.first(where: { $0.id == id }) else { return }
+        adjust(display, direction, fine: fine)
     }
 
     /// fn + brightness keys, which work without Accessibility access.
@@ -157,8 +166,8 @@ final class BrightsideEngine {
             refresh(duration: Self.softwareStepFade)
         }
         hud.show(level: next, displayName: display.name, on: screen)
-        Self.log.info(
-            "\(display.name, privacy: .public): \(direction == .up ? "up" : "down", privacy: .public) to \(next, format: .fixed(precision: 3)) (\(display.control.title, privacy: .public), overlay \(display.overlayLevel, format: .fixed(precision: 2)))"
+        Self.log.debug(
+            "display \(display.id): \(direction == .up ? "up" : "down", privacy: .public) to \(next, format: .fixed(precision: 3)) (\(display.control.title, privacy: .public), software dim \(display.softwareDimLevel, format: .fixed(precision: 2)))"
         )
     }
 
@@ -186,32 +195,36 @@ final class BrightsideEngine {
             && !displays.contains { $0 !== display && $0.usesSystemControl }
     }
 
+    /// Tells the key tap which displays to claim the brightness keys for.
+    private func updateKeyRouting() {
+        keyTap?.routing = KeyRouting(
+            enabled: settings.keysFollowCursor,
+            handled: displays.filter { !letSystemHandle($0) }.map { ($0.id, CGDisplayBounds($0.id)) })
+    }
+
     // MARK: Accessibility permission
 
+    /// Reconciles the key tap with the setting and with Accessibility access, which the user can
+    /// grant or revoke at any time. Called on changes and periodically.
     private func updateKeyAccess(prompt: Bool) {
         guard let keyTap else { return }
         let previous = keyAccess
         if !settings.keysFollowCursor {
             keyTap.stop()
-            permissionTimer?.invalidate()
-            permissionTimer = nil
             keyAccess = .off
-        } else if AXIsProcessTrusted(), keyTap.start() {
-            permissionTimer?.invalidate()
-            permissionTimer = nil
-            keyAccess = .active
+        } else if AXIsProcessTrusted() {
+            if !keyTap.isRunning {
+                // Not started yet, or macOS disabled it; start afresh.
+                keyTap.stop()
+                keyTap.start()
+            }
+            keyAccess = keyTap.isRunning ? .active : .needsPermission
         } else {
+            keyTap.stop()
             keyAccess = .needsPermission
             if prompt {
                 // Shows the system's "would like to control this computer" prompt.
                 AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
-            }
-            if permissionTimer == nil {
-                let timer = Timer(timeInterval: Self.permissionPollInterval, repeats: true) { [weak self] _ in
-                    MainActor.assumeIsolated { self?.updateKeyAccess(prompt: false) }
-                }
-                RunLoop.main.add(timer, forMode: .common)
-                permissionTimer = timer
             }
         }
         if keyAccess != previous {
@@ -222,29 +235,47 @@ final class BrightsideEngine {
 
     // MARK: Displays and focus
 
+    /// Rebuilds the display list. Apple displays are kept as they are; external monitors are
+    /// matched to DDC channels afresh, since a reconnect or wake can change which channel reaches
+    /// which monitor.
     private func reloadDisplays() {
-        let screens = NSScreen.screens
-        let ddcServices = IOAVServiceAPI.externalServices()
-        var kept: [ManagedDisplay] = []
-        for screen in screens {
-            guard let id = screen.displayID, !kept.contains(where: { $0.id == id }) else { continue }
+        var screens: [(id: DisplayID, name: String, identity: DisplayIdentity)] = []
+        for screen in NSScreen.screens {
+            guard let id = screen.displayID, !screens.contains(where: { $0.id == id }) else { continue }
             let identity = DisplayIdentity(
                 vendor: CGDisplayVendorNumber(id), model: CGDisplayModelNumber(id), serial: CGDisplaySerialNumber(id))
-            if let existing = displays.first(where: { $0.id == id && $0.identity == identity }) {
-                kept.append(existing)
+            screens.append((id, screen.localizedName, identity))
+        }
+
+        let services = IOAVServiceAPI.externalServices()
+        let external = screens.filter { CGDisplayIsBuiltin($0.id) == 0 }
+        let assignment = DisplayServiceMatcher.assign(external.map(\.identity), to: services.map(\.identity))
+        var serviceFor: [DisplayID: CFTypeRef] = [:]
+        for (index, display) in external.enumerated() {
+            if let match = assignment[index] {
+                serviceFor[display.id] = services[match].service
+            }
+        }
+
+        var next: [ManagedDisplay] = []
+        for screen in screens {
+            if let existing = displays.first(where: { $0.id == screen.id && $0.identity == screen.identity && $0.usesSystemControl }) {
+                next.append(existing)
                 continue
             }
-            let display = ManagedDisplay(id: id, name: screen.localizedName, ddcServices: ddcServices, store: store)
+            let display = ManagedDisplay(
+                id: screen.id, name: screen.name, identity: screen.identity, ddcService: serviceFor[screen.id], store: store)
             display.onExternalChange = { [weak self] in
                 self?.refresh(duration: 0)
                 self?.onChange?()
             }
-            kept.append(display)
+            next.append(display)
         }
-        for display in displays where !kept.contains(where: { $0 === display }) {
-            display.cancelWork()
+        for display in displays where !next.contains(where: { $0 === display }) {
+            display.invalidate()
         }
-        displays = kept
+        displays = next
+        updateKeyRouting()
         updateFunctionKeys()
         onChange?()
     }
@@ -277,7 +308,7 @@ final class BrightsideEngine {
 
         var softwareDim: [DisplayID: Double] = [:]
         for display in displays {
-            softwareDim[display.id] = display.overlayLevel
+            softwareDim[display.id] = display.softwareDimLevel
         }
         let levels = DimPlanner.levels(for: frames.map(\.id), focused: focused, settings: settings, softwareDim: softwareDim)
         dimmer.apply(levels: levels, screens: screens, duration: duration ?? settings.fadeSpeed.duration)
@@ -286,6 +317,8 @@ final class BrightsideEngine {
     private func displaysChanged() {
         debouncer.reset()
         reloadDisplays()
+        // Gamma tables may have been reset or resized; start from the system's current ones.
+        dimmer.removeAll()
         refresh(duration: 0)
     }
 
