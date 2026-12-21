@@ -133,6 +133,13 @@ import Testing
         #expect(DDCTopology.pair(framebuffers: [(0, lg)], proxies: [2]) == [nil])
     }
 
+    @Test func countsUnreadableClaimantsAsAmbiguity() {
+        // Two framebuffers share an index but only one has a readable identity.
+        #expect(DDCTopology.pair(framebuffers: [(0, lg), (0, nil)], proxies: [0]) == [nil])
+        // A lone framebuffer whose identity can't be read pairs with nothing.
+        #expect(DDCTopology.pair(framebuffers: [(0, nil)], proxies: [0]) == [nil])
+    }
+
     @Test func refusesAnIndexClaimedTwice() {
         // Two framebuffers on one coprocessor: ambiguous.
         #expect(DDCTopology.pair(framebuffers: [(0, lg), (0, dell)], proxies: [0]) == [nil])

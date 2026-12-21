@@ -77,13 +77,17 @@ public enum DDCTopology {
     }
 
     /// For each proxy's coprocessor index, the identity of the monitor it reaches, or nil.
-    public static func pair(framebuffers: [(index: Int, identity: DisplayIdentity)], proxies: [Int]) -> [DisplayIdentity?] {
-        var identities: [Int: [DisplayIdentity]] = [:]
+    ///
+    /// Pass every framebuffer and proxy found on a coprocessor, including ones whose identity
+    /// couldn't be read (nil): ambiguity is judged on all claimants before any details are
+    /// considered, so an unreadable duplicate can't make a shared index look unique.
+    public static func pair(framebuffers: [(index: Int, identity: DisplayIdentity?)], proxies: [Int]) -> [DisplayIdentity?] {
+        var claimants: [Int: [DisplayIdentity?]] = [:]
         for framebuffer in framebuffers {
-            identities[framebuffer.index, default: []].append(framebuffer.identity)
+            claimants[framebuffer.index, default: []].append(framebuffer.identity)
         }
         return proxies.map { index in
-            guard proxies.filter({ $0 == index }).count == 1, let matches = identities[index], matches.count == 1 else { return nil }
+            guard proxies.filter({ $0 == index }).count == 1, let matches = claimants[index], matches.count == 1 else { return nil }
             return matches[0]
         }
     }

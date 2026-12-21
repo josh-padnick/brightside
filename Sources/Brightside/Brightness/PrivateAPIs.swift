@@ -65,26 +65,26 @@ enum IOAVServiceAPI {
     static func externalServices() -> [ExternalService] {
         guard let create, readI2C != nil, writeI2C != nil else { return [] }
 
-        var framebuffers: [(index: Int, identity: DisplayIdentity)] = []
+        // Record every claimant of a coprocessor index, even ones whose details can't be read,
+        // so ambiguity is judged before details are.
+        var framebuffers: [(index: Int, identity: DisplayIdentity?)] = []
         forEachService(matching: "IOMobileFramebufferShim") { framebuffer in
-            guard let index = coprocessorIndex(parentOf: framebuffer, prefix: "dispext"),
-                let identity = framebufferIdentity(framebuffer)
-            else { return }
-            framebuffers.append((index, identity))
+            guard let index = coprocessorIndex(parentOf: framebuffer, prefix: "dispext") else { return }
+            framebuffers.append((index, framebufferIdentity(framebuffer)))
         }
 
-        var proxies: [(index: Int, service: CFTypeRef)] = []
+        var proxies: [(index: Int, service: CFTypeRef?)] = []
         forEachService(matching: "DCPAVServiceProxy") { proxy in
             guard property(proxy, "Location") as? String == "External",
-                let index = coprocessorIndex(ancestorOf: proxy, prefix: "dcpext"),
-                let service = create(kCFAllocatorDefault, proxy)?.takeRetainedValue()
+                let index = coprocessorIndex(ancestorOf: proxy, prefix: "dcpext")
             else { return }
-            proxies.append((index, service))
+            proxies.append((index, create(kCFAllocatorDefault, proxy)?.takeRetainedValue()))
         }
 
         let identities = DDCTopology.pair(framebuffers: framebuffers, proxies: proxies.map(\.index))
         return zip(proxies, identities).compactMap { proxy, identity in
-            identity.map { ExternalService(identity: $0, service: proxy.service) }
+            guard let identity, let service = proxy.service else { return nil }
+            return ExternalService(identity: identity, service: service)
         }
     }
 
