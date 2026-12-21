@@ -2,14 +2,15 @@ import AppKit
 import BrightsideCore
 import QuartzCore
 
-/// The on-screen indicator shown when a brightness key changes a display.
+/// The on-screen indicator shown when a brightness key changes a monitor.
 ///
-/// Brightside swallows the brightness keys, so the system's own indicator never appears. This
-/// one shows on the display that actually changed, which also tells you which display that was.
+/// It mirrors the native macOS brightness indicator: a glass capsule in the top-right corner with
+/// a dotted sun and a thin segmented bar. Unlike the native one, it appears on the display that
+/// actually changed.
 @MainActor
 final class BrightnessHUD {
-    private static let size = NSSize(width: 248, height: 58)
-    private static let margin: CGFloat = 10
+    private static let size = NSSize(width: 300, height: 62)
+    private static let margin: CGFloat = 8
     private static let visibleFor: TimeInterval = 1.4
     private static let fadeOut: TimeInterval = 0.35
 
@@ -91,7 +92,7 @@ final class BrightnessHUD {
         panel.isReleasedWhenClosed = false
         panel.animationBehavior = .none
         panel.hidesOnDeactivate = false
-        // Above the dimming overlays so it stays readable on a darkened display.
+        // Above any fallback dimming overlay so it stays readable on a darkened display.
         panel.level = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 1)
         panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
 
@@ -103,25 +104,23 @@ final class BrightnessHUD {
     }
 }
 
-/// Sun icon, display name, level bar and percentage on the system's HUD material: Liquid Glass on
-/// macOS 26 and later, like the native brightness indicator, and a blurred panel before that.
+/// Dotted sun and segmented bar on a glass capsule: Liquid Glass on macOS 26 and later, like the
+/// native indicator, and a blurred HUD panel before that.
 private final class BrightnessHUDView: NSView {
-    private static let cornerRadius: CGFloat = 18
-    private let icon = SunLevelView()
-    private let nameLabel = NSTextField(labelWithString: "")
-    private let percentLabel = NSTextField(labelWithString: "")
+    private let sun = DottedSunView()
     private let bar = LevelBarView()
 
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
+        let radius = frame.height / 2
 
         // Everything visible lives in `background`, which the material wraps.
         let background = NSView(frame: bounds)
         background.autoresizingMask = [.width, .height]
         if #available(macOS 26, *) {
             let glass = NSGlassEffectView(frame: bounds)
-            glass.cornerRadius = Self.cornerRadius
+            glass.cornerRadius = radius
             glass.contentView = background
             glass.autoresizingMask = [.width, .height]
             addSubview(glass)
@@ -131,7 +130,7 @@ private final class BrightnessHUDView: NSView {
             blur.blendingMode = .behindWindow
             blur.state = .active
             blur.wantsLayer = true
-            blur.layer?.cornerRadius = Self.cornerRadius
+            blur.layer?.cornerRadius = radius
             blur.layer?.cornerCurve = .continuous
             blur.layer?.masksToBounds = true
             blur.autoresizingMask = [.width, .height]
@@ -139,37 +138,21 @@ private final class BrightnessHUDView: NSView {
             addSubview(blur)
         }
 
-        nameLabel.font = .systemFont(ofSize: 12, weight: .semibold)
-        nameLabel.textColor = .labelColor
-        nameLabel.lineBreakMode = .byTruncatingTail
-        percentLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
-        // Dimmed through the view, not the color: a color with altered alpha stops following
-        // the light or dark appearance.
-        percentLabel.textColor = .labelColor
-        percentLabel.alphaValue = 0.75
-        percentLabel.alignment = .right
-
-        for view in [icon, nameLabel, percentLabel, bar] {
+        for view in [sun, bar] {
             view.translatesAutoresizingMaskIntoConstraints = false
             background.addSubview(view)
         }
+        // Proportions measured from the native indicator.
         NSLayoutConstraint.activate([
-            icon.leadingAnchor.constraint(equalTo: background.leadingAnchor, constant: 16),
-            icon.centerYAnchor.constraint(equalTo: background.centerYAnchor),
-            icon.widthAnchor.constraint(equalToConstant: 30),
-            icon.heightAnchor.constraint(equalToConstant: 30),
+            sun.centerXAnchor.constraint(equalTo: background.leadingAnchor, constant: 35),
+            sun.centerYAnchor.constraint(equalTo: background.centerYAnchor),
+            sun.widthAnchor.constraint(equalToConstant: 28),
+            sun.heightAnchor.constraint(equalToConstant: 28),
 
-            nameLabel.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 12),
-            nameLabel.topAnchor.constraint(equalTo: background.topAnchor, constant: 12),
-            nameLabel.trailingAnchor.constraint(lessThanOrEqualTo: percentLabel.leadingAnchor, constant: -8),
-
-            percentLabel.trailingAnchor.constraint(equalTo: background.trailingAnchor, constant: -16),
-            percentLabel.firstBaselineAnchor.constraint(equalTo: nameLabel.firstBaselineAnchor),
-
-            bar.leadingAnchor.constraint(equalTo: nameLabel.leadingAnchor),
-            bar.trailingAnchor.constraint(equalTo: percentLabel.trailingAnchor),
-            bar.bottomAnchor.constraint(equalTo: background.bottomAnchor, constant: -14),
-            bar.heightAnchor.constraint(equalToConstant: 7),
+            bar.leadingAnchor.constraint(equalTo: background.leadingAnchor, constant: 61),
+            bar.trailingAnchor.constraint(equalTo: background.trailingAnchor, constant: -31),
+            bar.centerYAnchor.constraint(equalTo: background.centerYAnchor),
+            bar.heightAnchor.constraint(equalToConstant: 4),
         ])
     }
 
@@ -179,19 +162,36 @@ private final class BrightnessHUDView: NSView {
     }
 
     func update(level: Double, displayName: String) {
-        icon.level = level
-        nameLabel.stringValue = displayName
-        percentLabel.stringValue = "\(Int((level * 100).rounded()))%"
         bar.level = level
-        setAccessibilityLabel("\(displayName) brightness \(percentLabel.stringValue)")
+        setAccessibilityLabel("\(displayName) brightness \(Int((level * 100).rounded())) percent")
     }
 }
 
-/// A segmented track with one segment per brightness key press, filled one segment at a time.
-/// Fine steps (Option-Shift) fill a segment a quarter at a time.
+/// The native indicator's sun: a solid disc ringed by eight dots.
+private final class DottedSunView: NSView {
+    override func draw(_ dirtyRect: NSRect) {
+        let center = NSPoint(x: bounds.midX, y: bounds.midY)
+        // Pure white in dark mode and black in light, like the native indicator.
+        NSColor.textColor.setFill()
+        let discRadius: CGFloat = 6.5
+        NSBezierPath(ovalIn: NSRect(x: center.x - discRadius, y: center.y - discRadius, width: discRadius * 2, height: discRadius * 2))
+            .fill()
+        let dotRadius: CGFloat = 1.35
+        let ringRadius: CGFloat = 11.5
+        for index in 0..<8 {
+            let angle = CGFloat(index) * .pi / 4
+            let dot = NSPoint(x: center.x + cos(angle) * ringRadius, y: center.y + sin(angle) * ringRadius)
+            NSBezierPath(ovalIn: NSRect(x: dot.x - dotRadius, y: dot.y - dotRadius, width: dotRadius * 2, height: dotRadius * 2)).fill()
+        }
+    }
+}
+
+/// A thin segmented bar with one segment per brightness key press, filled one segment at a time
+/// (a quarter at a time for Option-Shift fine steps). Only the bar's two ends are rounded, like
+/// the native indicator.
 private final class LevelBarView: NSView {
     private static let segments = BrightnessStepper.steps
-    private static let gap: CGFloat = 2
+    private static let gap: CGFloat = 1.5
 
     var level: Double = 0 {
         didSet { needsDisplay = true }
@@ -200,27 +200,27 @@ private final class LevelBarView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         let count = CGFloat(Self.segments)
         let segmentWidth = (bounds.width - Self.gap * (count - 1)) / count
-        let radius = min(1.5, bounds.height / 2)
-        let track = NSColor.labelColor.withAlphaComponent(0.15)
-        let fill = NSColor.labelColor.withAlphaComponent(0.85)
+        // Colors resolve here, at draw time, so they follow the light or dark appearance.
+        let fill = NSColor.textColor
+        let track = NSColor.labelColor.withAlphaComponent(0.3)
         let filled = min(max(level, 0), 1) * Double(Self.segments)
 
+        NSGraphicsContext.saveGraphicsState()
+        let capRadius = bounds.height / 2
+        NSBezierPath(roundedRect: bounds, xRadius: capRadius, yRadius: capRadius).addClip()
         for index in 0..<Self.segments {
             // Snap to the pixel grid so every gap renders equally crisp.
             let rect = backingAlignedRect(
                 NSRect(x: CGFloat(index) * (segmentWidth + Self.gap), y: 0, width: segmentWidth, height: bounds.height),
                 options: .alignAllEdgesNearest)
-            let segment = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
             track.setFill()
-            segment.fill()
-
+            rect.fill(using: .sourceOver)
             let fraction = min(max(filled - Double(index), 0), 1)
-            guard fraction > 0 else { continue }
-            NSGraphicsContext.saveGraphicsState()
-            segment.addClip()
-            fill.setFill()
-            NSRect(x: rect.minX, y: rect.minY, width: rect.width * fraction, height: rect.height).fill()
-            NSGraphicsContext.restoreGraphicsState()
+            if fraction > 0 {
+                fill.setFill()
+                NSRect(x: rect.minX, y: rect.minY, width: rect.width * fraction, height: rect.height).fill(using: .sourceOver)
+            }
         }
+        NSGraphicsContext.restoreGraphicsState()
     }
 }
