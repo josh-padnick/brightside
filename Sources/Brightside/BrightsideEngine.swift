@@ -35,6 +35,8 @@ final class BrightsideEngine {
     private var maintenanceTimer: Timer?
     private var observers: [(NotificationCenter, NSObjectProtocol)] = []
     private var lastCursorDisplay: DisplayID?
+    /// Identities seen on two connected displays at once this session.
+    private var ambiguousIdentities: Set<DisplayIdentity> = []
 
     private(set) var settings: BrightsideSettings
     /// Connected displays, in `NSScreen.screens` order.
@@ -246,6 +248,24 @@ final class BrightsideEngine {
             screens.append((id, screen.localizedName, identity))
         }
 
+        // Stop old DDC workers first, before registry discovery, so none keeps talking over a
+        // channel that may now reach a different monitor. Remember their in-memory brightness so
+        // a display that stayed connected keeps it.
+        let kept = displays.filter { display in
+            display.usesSystemControl && screens.contains { $0.id == display.id && $0.identity == display.identity }
+        }
+        var carried: [DisplayID: (identity: DisplayIdentity, brightness: Double)] = [:]
+        for display in displays where !kept.contains(where: { $0 === display }) {
+            display.invalidate()
+            carried[display.id] = (display.identity, display.brightness)
+        }
+
+        // An identity shared by two connected displays can't be saved per display; once seen, it
+        // stays session-only so a later reconnect can't inherit the other one's saved level.
+        for screen in screens where screens.filter({ $0.identity == screen.identity }).count > 1 {
+            ambiguousIdentities.insert(screen.identity)
+        }
+
         let services = IOAVServiceAPI.externalServices()
         let external = screens.filter { CGDisplayIsBuiltin($0.id) == 0 }
         let assignment = DisplayServiceMatcher.assign(external.map(\.identity), to: services.map(\.identity))
@@ -256,24 +276,16 @@ final class BrightsideEngine {
             }
         }
 
-        // Stop old DDC workers before any replacement can talk to a monitor.
-        let kept = displays.filter { display in
-            display.usesSystemControl && screens.contains { $0.id == display.id && $0.identity == display.identity }
-        }
-        for display in displays where !kept.contains(where: { $0 === display }) {
-            display.invalidate()
-        }
-
         var next: [ManagedDisplay] = []
         for screen in screens {
             if let existing = kept.first(where: { $0.id == screen.id }) {
                 next.append(existing)
                 continue
             }
-            let unique = screens.filter { $0.identity == screen.identity }.count == 1
+            let previous = carried[screen.id].flatMap { $0.identity == screen.identity ? $0.brightness : nil }
             let display = ManagedDisplay(
                 id: screen.id, name: screen.name, identity: screen.identity, ddcService: serviceFor[screen.id],
-                remembersBrightness: unique, store: store)
+                remembersBrightness: !ambiguousIdentities.contains(screen.identity), sessionBrightness: previous, store: store)
             display.onExternalChange = { [weak self] in
                 self?.refresh(duration: 0)
                 self?.onChange?()

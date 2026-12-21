@@ -136,7 +136,12 @@ final class BrightnessKeyTap: @unchecked Sendable {
             thread.name = "Brightside brightness key tap"
             thread.qualityOfService = .userInteractive
             thread.start()
-            ready.wait()
+            // The thread signals almost immediately; if it somehow doesn't, give up on this tap
+            // rather than hang the app.
+            guard ready.wait(timeout: .now() + 2) == .success else {
+                stop()
+                return nil
+            }
         }
 
         var isActive: Bool {

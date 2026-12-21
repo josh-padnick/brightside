@@ -60,16 +60,18 @@ final class ManagedDisplay {
     private var refreshTask: Task<Void, Never>?
 
     /// `ddcService` is the DDC channel `DisplayServiceMatcher` assigned to this display, if any.
+    /// `sessionBrightness` carries the level over when the display list is rebuilt while this
+    /// display stayed connected.
     init(
         id: DisplayID, name: String, identity: DisplayIdentity, ddcService: CFTypeRef?, remembersBrightness: Bool,
-        store: SettingsStore
+        sessionBrightness: Double?, store: SettingsStore
     ) {
         self.id = id
         self.name = name
         self.identity = identity
         self.store = store
         self.remembersBrightness = remembersBrightness
-        let remembered = remembersBrightness ? store.brightness(for: identity.key) : nil
+        let remembered = sessionBrightness ?? (remembersBrightness ? store.brightness(for: identity.key) : nil)
 
         if DisplayServicesAPI.canChangeBrightness(id), let current = DisplayServicesAPI.brightness(id) {
             control = .system
@@ -157,8 +159,10 @@ final class ManagedDisplay {
         }
     }
 
+    /// `brightness` starts from the saved or carried-over level and tracks every change since,
+    /// so it decides what a zero backlight reading means.
     private func levelForBacklight(_ backlight: Double) -> Double {
-        ExtendedRange.level(forBacklight: backlight, remembered: remembersBrightness ? store.brightness(for: identity.key) : brightness)
+        ExtendedRange.level(forBacklight: backlight, remembered: brightness)
     }
 
     private func remember(_ value: Double) {
