@@ -178,15 +178,23 @@ final class BrightsideEngine {
 
     /// fn + brightness keys, which work without Accessibility access.
     private func adjustDisplayUnderCursor(_ direction: BrightnessDirection, fine: Bool) {
-        guard settings.keysFollowCursor, let display = displayUnderCursor() else { return }
+        guard settings.keysFollowCursor, let display = displayUnderCursor() else {
+            Self.log.error("fn + brightness key ignored: no display under the cursor")
+            return
+        }
         adjust(display, direction, fine: fine)
     }
 
     private func adjust(_ display: ManagedDisplay, _ direction: BrightnessDirection, fine: Bool) {
-        guard let screen = NSScreen.screens.first(where: { $0.displayID == display.id }) else { return }
+        guard let screen = NSScreen.screens.first(where: { $0.displayID == display.id }) else {
+            Self.log.error("brightness key ignored: display \(display.id) has no screen")
+            return
+        }
         display.refreshFromHardware()
         let previous = display.brightness
         let next = BrightnessStepper.step(from: previous, direction: direction, size: settings.stepSize, fine: fine)
+        Self.log.info(
+            "display \(display.id): key \(previous, format: .fixed(precision: 3)) -> \(next, format: .fixed(precision: 3))")
         display.set(next)
         if !display.usesSystemControl {
             refresh(duration: Self.softwareStepFade)

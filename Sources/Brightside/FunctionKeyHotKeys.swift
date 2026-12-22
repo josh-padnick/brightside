@@ -67,6 +67,7 @@ final class FunctionKeyHotKeys {
 
     fileprivate func handle(id: UInt32) {
         guard let key = Self.keys[id] else { return }
+        Self.log.info("fn-key shortcut \(id) pressed")
         handler(key.direction, key.fine)
     }
 
