@@ -59,17 +59,23 @@ public struct BrightsideSettings: Equatable, Sendable {
     }
     public var fadeSpeed: FadeSpeed
     public var switchDelay: SwitchDelay
+    /// How much each brightness key press changes a monitor.
+    public var stepSize: StepSize
 
-    public init(keysFollowCursor: Bool, dimInactive: Bool, dimLevel: Double, fadeSpeed: FadeSpeed, switchDelay: SwitchDelay) {
+    public init(
+        keysFollowCursor: Bool, dimInactive: Bool, dimLevel: Double, fadeSpeed: FadeSpeed, switchDelay: SwitchDelay,
+        stepSize: StepSize
+    ) {
         self.keysFollowCursor = keysFollowCursor
         self.dimInactive = dimInactive
         self.dimLevel = Self.clamp(dimLevel)
         self.fadeSpeed = fadeSpeed
         self.switchDelay = switchDelay
+        self.stepSize = stepSize
     }
 
     public static let defaults = BrightsideSettings(
-        keysFollowCursor: true, dimInactive: true, dimLevel: 0.5, fadeSpeed: .smooth, switchDelay: .short)
+        keysFollowCursor: true, dimInactive: true, dimLevel: 0.5, fadeSpeed: .smooth, switchDelay: .short, stepSize: .standard)
 
     static func clamp(_ level: Double) -> Double {
         guard level.isFinite else { return defaults.dimLevel }
@@ -86,6 +92,7 @@ public struct SettingsStore {
         static let dimLevel = "dimLevel"
         static let fadeSpeed = "fadeSpeed"
         static let switchDelay = "switchDelay"
+        static let stepSize = "stepSize"
         static let brightness = "brightness"
     }
 
@@ -102,7 +109,8 @@ public struct SettingsStore {
             dimInactive: defaults.object(forKey: Key.dimInactive) as? Bool ?? fallback.dimInactive,
             dimLevel: defaults.object(forKey: Key.dimLevel) as? Double ?? fallback.dimLevel,
             fadeSpeed: defaults.string(forKey: Key.fadeSpeed).flatMap(FadeSpeed.init(rawValue:)) ?? fallback.fadeSpeed,
-            switchDelay: defaults.string(forKey: Key.switchDelay).flatMap(SwitchDelay.init(rawValue:)) ?? fallback.switchDelay
+            switchDelay: defaults.string(forKey: Key.switchDelay).flatMap(SwitchDelay.init(rawValue:)) ?? fallback.switchDelay,
+            stepSize: (defaults.object(forKey: Key.stepSize) as? Int).flatMap(StepSize.init(rawValue:)) ?? fallback.stepSize
         )
     }
 
@@ -112,6 +120,7 @@ public struct SettingsStore {
         defaults.set(settings.dimLevel, forKey: Key.dimLevel)
         defaults.set(settings.fadeSpeed.rawValue, forKey: Key.fadeSpeed)
         defaults.set(settings.switchDelay.rawValue, forKey: Key.switchDelay)
+        defaults.set(settings.stepSize.rawValue, forKey: Key.stepSize)
     }
 
     /// The last brightness Brightside set on a display, keyed by `DisplayKey`. Used to restore

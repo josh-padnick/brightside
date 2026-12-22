@@ -186,12 +186,14 @@ final class BrightsideEngine {
         guard let screen = NSScreen.screens.first(where: { $0.displayID == display.id }) else { return }
         display.refreshFromHardware()
         let previous = display.brightness
-        let next = BrightnessStepper.step(from: previous, direction: direction, fine: fine)
+        let next = BrightnessStepper.step(from: previous, direction: direction, size: settings.stepSize, fine: fine)
         display.set(next)
         if !display.usesSystemControl {
             refresh(duration: Self.softwareStepFade)
         }
-        hud.show(level: next, previous: previous, displayID: display.id, displayName: display.name, on: screen)
+        hud.show(
+            level: next, previous: previous, segments: settings.stepSize.steps, displayID: display.id, displayName: display.name,
+            on: screen)
     }
 
     private func displayUnderCursor() -> ManagedDisplay? {

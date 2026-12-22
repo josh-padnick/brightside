@@ -26,11 +26,11 @@ final class BrightnessHUD {
 
     /// Shows `level` for a display, sliding the bar there from `previous`, or from wherever the bar
     /// is if the indicator is already up for this display.
-    func show(level: Double, previous: Double, displayID: DisplayID, displayName: String, on screen: NSScreen) {
+    func show(level: Double, previous: Double, segments: Int, displayID: DisplayID, displayName: String, on screen: NSScreen) {
         let (panel, content) = makePanelIfNeeded()
         let continuing = panel.isVisible && shownDisplay == displayID
         shownDisplay = displayID
-        content.update(level: level, from: continuing ? nil : previous, displayName: displayName)
+        content.update(level: level, from: continuing ? nil : previous, segments: segments, displayName: displayName)
 
         let visible = screen.visibleFrame
         panel.setFrame(
@@ -178,7 +178,8 @@ private final class BrightnessHUDView: NSView {
     }
 
     /// Slides the bar to `level`, starting from `start` or, when nil, from where it is now.
-    func update(level: Double, from start: Double?, displayName: String) {
+    func update(level: Double, from start: Double?, segments: Int, displayName: String) {
+        bar.segments = segments
         bar.slide(to: level, from: start)
         setAccessibilityLabel("\(displayName) brightness \(Int((level * 100).rounded())) percent")
     }
@@ -207,9 +208,14 @@ private final class DottedSunView: NSView {
 /// (a quarter at a time for Option-Shift fine steps). Only the bar's two ends are rounded, like
 /// the native indicator. Changes slide the fill forward or back rather than jumping.
 private final class LevelBarView: NSView {
-    private static let segments = BrightnessStepper.steps
-    private static let gap: CGFloat = 1.5
     private static let slideDuration: CFTimeInterval = 0.2
+
+    /// One per key press at the current step size.
+    var segments = StepSize.standard.steps {
+        didSet { needsDisplay = true }
+    }
+    /// Tighter when there are many segments, so the dashes stay wider than the gaps.
+    private var gap: CGFloat { segments > 25 ? 1 : 1.5 }
 
     /// The level drawn right now, partway through a slide.
     private var level: Double = 0 {
@@ -262,20 +268,20 @@ private final class LevelBarView: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        let count = CGFloat(Self.segments)
-        let segmentWidth = (bounds.width - Self.gap * (count - 1)) / count
+        let count = CGFloat(segments)
+        let segmentWidth = (bounds.width - gap * (count - 1)) / count
         // Colors resolve here, at draw time, so they follow the light or dark appearance.
         let fill = NSColor.textColor
         let track = NSColor.labelColor.withAlphaComponent(0.3)
-        let filled = level * Double(Self.segments)
+        let filled = level * Double(segments)
 
         NSGraphicsContext.saveGraphicsState()
         let capRadius = bounds.height / 2
         NSBezierPath(roundedRect: bounds, xRadius: capRadius, yRadius: capRadius).addClip()
-        for index in 0..<Self.segments {
+        for index in 0..<segments {
             // Snap to the pixel grid so every gap renders equally crisp.
             let rect = backingAlignedRect(
-                NSRect(x: CGFloat(index) * (segmentWidth + Self.gap), y: 0, width: segmentWidth, height: bounds.height),
+                NSRect(x: CGFloat(index) * (segmentWidth + gap), y: 0, width: segmentWidth, height: bounds.height),
                 options: .alignAllEdgesNearest)
             track.setFill()
             rect.fill(using: .sourceOver)

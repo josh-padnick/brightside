@@ -4,7 +4,7 @@ import Testing
 
 @Suite struct DimPlannerTests {
     private let settings = BrightsideSettings(
-        keysFollowCursor: true, dimInactive: true, dimLevel: 0.6, fadeSpeed: .smooth, switchDelay: .short)
+        keysFollowCursor: true, dimInactive: true, dimLevel: 0.6, fadeSpeed: .smooth, switchDelay: .short, stepSize: .standard)
 
     @Test func dimsEveryDisplayExceptTheFocusedOne() {
         let levels = DimPlanner.levels(for: [1, 2, 3], focused: 2, settings: settings)

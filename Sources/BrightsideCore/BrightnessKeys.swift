@@ -58,16 +58,32 @@ public enum BrightnessKeyDecoder {
     }
 }
 
-/// Steps brightness in 4% increments (25 steps), or 1% with Option-Shift held. That's finer
-/// than macOS's 16 steps of 6.25%, which proved too coarse for dimming a monitor in a dark room.
-public enum BrightnessStepper {
-    public static let steps = 25
-    public static let fineSteps = 100
+/// How much one brightness key press changes a monitor. The raw value is the number of presses
+/// from dark to full.
+public enum StepSize: Int, CaseIterable, Sendable {
+    case small = 50
+    case standard = 25
+    /// What macOS uses for its own displays.
+    case system = 16
+    case large = 10
 
+    public var steps: Int { rawValue }
+    /// Option-Shift divides each step into quarters, as macOS does.
+    public var fineSteps: Int { rawValue * 4 }
+
+    /// The step as a percentage, such as "4%" or "6.25%".
+    public var title: String {
+        let percent = 100 / Double(rawValue)
+        return percent == percent.rounded() ? "\(Int(percent))%" : "\(percent)%"
+    }
+}
+
+/// Moves a brightness level by one key press.
+public enum BrightnessStepper {
     /// Moves to the next grid point in `direction`. A value between grid points snaps to the
     /// neighboring point instead of keeping its offset, so levels always line up with the HUD.
-    public static func step(from value: Double, direction: BrightnessDirection, fine: Bool) -> Double {
-        let count = Double(fine ? fineSteps : steps)
+    public static func step(from value: Double, direction: BrightnessDirection, size: StepSize, fine: Bool) -> Double {
+        let count = Double(fine ? size.fineSteps : size.steps)
         let position = min(max(value.isFinite ? value : 0, 0), 1) * count
         // Tolerate float noise so a reading of 0.3999999 still counts as exactly 40%. Levels
         // come from 32-bit Floats and decimal fractions, off by up to ~1e-6 of a step.

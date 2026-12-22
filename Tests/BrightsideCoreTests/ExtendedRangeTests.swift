@@ -20,8 +20,7 @@ import Testing
 
     @Test func extensionDarkensGeometricallyToTheFloor() {
         // The key presses below the backlight's minimum, from the top of the extension down.
-        let steps = Double(BrightnessStepper.steps)
-        let levels = (0..<ExtendedRange.extensionSteps).reversed().map { Double($0) / steps }
+        let levels = (0..<6).reversed().map { Double($0) / Double(StepSize.standard.steps) }
         let passed = levels.map { 1 - ExtendedRange.overlay(for: $0) }
         #expect(passed.allSatisfy { $0 > 0 })
         #expect(close(passed.last!, ExtendedRange.minimumLight))
@@ -35,11 +34,12 @@ import Testing
         }
     }
 
-    @Test func everyKeyStepChangesSomething() {
+    @Test(arguments: StepSize.allCases)
+    func everyKeyStepChangesSomething(size: StepSize) {
         // Walking every key step never leaves both backlight and overlay unchanged.
         var previous = (ExtendedRange.backlight(for: 0), ExtendedRange.overlay(for: 0))
-        for step in 1...BrightnessStepper.steps {
-            let level = Double(step) / Double(BrightnessStepper.steps)
+        for step in 1...size.steps {
+            let level = Double(step) / Double(size.steps)
             let current = (ExtendedRange.backlight(for: level), ExtendedRange.overlay(for: level))
             #expect(current != previous)
             previous = current
@@ -73,8 +73,8 @@ import Testing
     }
 
     @Test func roundTripsAboveTheExtension() {
-        for step in ExtendedRange.extensionSteps...BrightnessStepper.steps {
-            let level = Double(step) / Double(BrightnessStepper.steps)
+        for percent in 24...100 {
+            let level = Double(percent) / 100
             #expect(close(ExtendedRange.level(forBacklight: ExtendedRange.backlight(for: level), remembered: nil), level))
         }
     }

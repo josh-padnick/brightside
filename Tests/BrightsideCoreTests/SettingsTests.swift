@@ -18,7 +18,7 @@ import Testing
     @Test func roundTripsEverySetting() {
         let store = SettingsStore(defaults: freshDefaults())
         let custom = BrightsideSettings(
-            keysFollowCursor: false, dimInactive: false, dimLevel: 0.35, fadeSpeed: .relaxed, switchDelay: .immediate)
+            keysFollowCursor: false, dimInactive: false, dimLevel: 0.35, fadeSpeed: .relaxed, switchDelay: .immediate, stepSize: .large)
         store.save(custom)
         #expect(store.load() == custom)
     }
@@ -29,13 +29,14 @@ import Testing
         defaults.set("nope", forKey: "switchDelay")
         defaults.set("not a number", forKey: "dimLevel")
         defaults.set("yes", forKey: "keysFollowCursor")
+        defaults.set(7, forKey: "stepSize")
         let loaded = SettingsStore(defaults: defaults).load()
         #expect(loaded == .defaults)
     }
 
     @Test func dimLevelIsClampedOnInitAndAssignment() {
         var settings = BrightsideSettings(
-            keysFollowCursor: true, dimInactive: true, dimLevel: 5, fadeSpeed: .quick, switchDelay: .short)
+            keysFollowCursor: true, dimInactive: true, dimLevel: 5, fadeSpeed: .quick, switchDelay: .short, stepSize: .standard)
         #expect(settings.dimLevel == BrightsideSettings.dimLevelRange.upperBound)
         settings.dimLevel = -1
         #expect(settings.dimLevel == BrightsideSettings.dimLevelRange.lowerBound)
