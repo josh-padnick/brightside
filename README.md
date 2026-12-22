@@ -30,16 +30,15 @@ Builds are ad-hoc signed, so macOS ties Accessibility access to that exact binar
 Press the brightness keys with the cursor on whichever display you want to change.
 
 - **Laptop display:** Brightside steps aside and macOS handles the key natively, with its own indicator and auto-brightness behavior. (If another Apple display, such as a Studio Display, is also connected, Brightside routes the laptop's keys too, since macOS might otherwise adjust the other Apple display.)
-- **External monitor:** Brightside changes the monitor's real backlight over DDC/CI, in steps of 4% (1% with Option-Shift held), finer than macOS's 6.25%, and shows a brightness indicator styled after the native one, on that monitor.
-- **Darker than the monitor allows:** many monitors are still bright at 0% backlight, so the bottom 6 steps keep the backlight at 0 and darken further in software, down to 15% of the monitor's minimum. Brightside's percentages therefore cover the whole range: its 24% is the monitor's own 0%.
+- **External monitor:** Brightside changes the monitor's real backlight over DDC/CI, in steps of 4% by default (Settings offers 2%, 4%, 6.25% and 10%; hold Option-Shift for quarter steps), and shows a brightness indicator styled after the native one, on that monitor.
+- **Darker than the monitor allows:** many monitors are still bright at 0% backlight, so the bottom quarter or so of the range keeps the backlight at 0 and darkens further in software, down to 15% of the monitor's minimum. Brightside's percentages therefore cover the whole range: its 24% is the monitor's own 0%.
 - **A monitor without DDC support** (some HDMI connections, DisplayLink, AirPlay): Brightside darkens the picture in software instead.
 
 The menu bar sun opens a menu with:
 
-- **Brightness**: a slider for every connected display.
-- **Brightness Keys Follow Cursor**: turn the key routing on or off.
-- **Dim Inactive Displays** and **Dim Level**: darken every display except the one under the cursor, and by how much. Displays fade smoothly, and a display only counts as active once the cursor has stayed on it briefly, so sweeping across one doesn't flash it.
-- **Launch at Login**.
+- **A brightness slider** for every connected display.
+- **Dim Inactive Displays**: darken every display except the one under the cursor. Displays fade smoothly, and a display only counts as active once the cursor has stayed on it briefly, so sweeping across one doesn't flash it.
+- **Settings…**: whether the brightness keys follow the cursor, how much each key press changes a monitor, how far inactive displays dim, and launching at login.
 
 ## How it works
 

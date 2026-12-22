@@ -1,6 +1,5 @@
 import AppKit
 import BrightsideCore
-import ServiceManagement
 import os
 
 /// The menu bar icon and its menu. The menu is rebuilt every time it opens, so the per-display
@@ -12,21 +11,38 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
     private let engine: BrightsideEngine
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     private let menu = NSMenu()
+    private let settingsWindow: SettingsWindowController
+    /// The rows of the menu as last built, kept up to date while it's open.
+    private var displayRows: [DisplayID: DisplayMenuRow] = [:]
+    private var dimRow: SwitchMenuRow?
 
     init(engine: BrightsideEngine) {
         self.engine = engine
+        settingsWindow = SettingsWindowController(engine: engine)
         super.init()
         menu.delegate = self
         menu.autoenablesItems = false
+        // Nothing in the menu has a checkmark, so don't leave a gap for one.
+        menu.showsStateColumn = false
+        menu.minimumWidth = MenuMetrics.width
         statusItem.menu = menu
         statusItem.button?.image = SunIcon.menuBarImage()
-        engine.onChange = { [weak self] in self?.renderIcon() }
+        engine.onChange = { [weak self] in self?.refresh() }
         renderIcon()
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
             guard let self, let window = statusItem.button?.window else { return }
             Self.log.info(
                 "status item at \(NSStringFromRect(window.frame), privacy: .public), visible: \(window.occlusionState.contains(.visible))")
         }
+    }
+
+    private func refresh() {
+        renderIcon()
+        for display in engine.displays {
+            displayRows[display.id]?.show(display.brightness)
+        }
+        dimRow?.show(engine.settings.dimInactive)
+        settingsWindow.refresh()
     }
 
     private func renderIcon() {
@@ -48,111 +64,83 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
     func menuNeedsUpdate(_ menu: NSMenu) {
         engine.refreshBrightness()
         menu.removeAllItems()
-        let settings = engine.settings
 
-        menu.addItem(.sectionHeader(title: "Brightness"))
+        displayRows.removeAll()
         for display in engine.displays {
             let id = display.id
-            let slider = SliderMenuItemView(title: display.name, value: display.brightness, range: 0...1) { [weak self] value in
+            let row = DisplayMenuRow(name: display.name, isBuiltIn: display.isBuiltIn, brightness: display.brightness) {
+                [weak self] value in
                 self?.engine.setBrightness(value, for: id)
             }
-            let item = NSMenuItem()
-            item.view = slider
-            item.toolTip = display.control.title
-            menu.addItem(item)
+            row.toolTip = display.control.title
+            displayRows[id] = row
+            menu.addItem(item(showing: row))
         }
 
-        menu.addItem(.separator())
-        menu.addItem(item("Brightness Keys Follow Cursor", #selector(toggleKeysFollowCursor), on: settings.keysFollowCursor))
         if engine.keyAccess == .needsPermission {
+            menu.addItem(.separator())
             let allow = item("Allow Accessibility Access…", #selector(allowAccessibility))
-            allow.image = NSImage(systemSymbolName: "exclamationmark.triangle.fill", accessibilityDescription: "Needs permission")?
-                .withSymbolConfiguration(.init(paletteColors: [.systemOrange]))
+            allow.attributedTitle = Self.warningTitle(allow.title)
             allow.toolTip = "Brightside needs Accessibility access to take over the brightness keys."
             menu.addItem(allow)
-            let hint = NSMenuItem(title: "Until then, use fn + brightness keys", action: nil, keyEquivalent: "")
-            hint.isEnabled = false
-            hint.indentationLevel = 1
-            menu.addItem(hint)
+            menu.addItem(note("Until then, use fn + brightness keys"))
         }
         if engine.keyAccess == .unavailable {
-            let note = NSMenuItem(title: "Brightness keys unavailable; use fn + brightness keys", action: nil, keyEquivalent: "")
-            note.isEnabled = false
-            note.indentationLevel = 1
-            menu.addItem(note)
+            menu.addItem(.separator())
+            menu.addItem(note("Brightness keys unavailable; use fn + brightness keys"))
         }
 
         menu.addItem(.separator())
-        menu.addItem(item("Dim Inactive Displays", #selector(toggleDimInactive), on: settings.dimInactive))
-        let level = NSMenuItem()
-        level.view = SliderMenuItemView(title: "Dim Level", value: settings.dimLevel, range: BrightsideSettings.dimLevelRange) {
-            [weak self] value in
-            self?.engine.update { $0.dimLevel = value }
+        let dimRow = SwitchMenuRow(title: "Dim Inactive Displays", isOn: engine.settings.dimInactive) { [weak self] isOn in
+            self?.engine.update { $0.dimInactive = isOn }
         }
-        menu.addItem(level)
+        self.dimRow = dimRow
+        menu.addItem(item(showing: dimRow))
 
         menu.addItem(.separator())
-        menu.addItem(item("Launch at Login", #selector(toggleLaunchAtLogin), on: SMAppService.mainApp.status == .enabled))
-        menu.addItem(.separator())
-        menu.addItem(item("About Brightside", #selector(showAbout)))
+        menu.addItem(item("Settings…", #selector(showSettings), key: ","))
         menu.addItem(NSMenuItem(title: "Quit Brightside", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
     }
 
-    private func item(_ title: String, _ action: Selector, on: Bool? = nil) -> NSMenuItem {
-        let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+    private func item(_ title: String, _ action: Selector, key: String = "") -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
         item.target = self
-        if let on {
-            item.state = on ? .on : .off
-        }
+        return item
+    }
+
+    /// Puts the warning symbol in the title itself, since macOS doesn't always show a menu item's
+    /// image.
+    private static func warningTitle(_ title: String) -> NSAttributedString {
+        let font = NSFont.menuFont(ofSize: 0)
+        let symbol = NSTextAttachment()
+        symbol.image = NSImage(systemSymbolName: "exclamationmark.triangle.fill", accessibilityDescription: "Needs permission")?
+            .withSymbolConfiguration(
+                .init(pointSize: font.pointSize, weight: .regular).applying(.init(paletteColors: [.white, .systemOrange])))
+        let result = NSMutableAttributedString(attachment: symbol)
+        result.append(NSAttributedString(string: "  \(title)"))
+        result.addAttribute(.font, value: font, range: NSRange(location: 0, length: result.length))
+        return result
+    }
+
+    private func item(showing view: NSView) -> NSMenuItem {
+        let item = NSMenuItem()
+        item.view = view
+        return item
+    }
+
+    private func note(_ title: String) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        item.isEnabled = false
         return item
     }
 
     // MARK: Actions
 
-    @objc private func toggleKeysFollowCursor() {
-        engine.update { $0.keysFollowCursor.toggle() }
-    }
-
     @objc private func allowAccessibility() {
         engine.openAccessibilitySettings()
     }
 
-    @objc private func toggleDimInactive() {
-        engine.update { $0.dimInactive.toggle() }
-    }
-
-    @objc private func toggleLaunchAtLogin() {
-        let service = SMAppService.mainApp
-        do {
-            if service.status == .enabled {
-                try service.unregister()
-            } else {
-                try service.register()
-            }
-        } catch {
-            if service.status == .requiresApproval {
-                SMAppService.openSystemSettingsLoginItems()
-            } else {
-                showError("Couldn't change Launch at Login", error)
-            }
-        }
-    }
-
-    @objc private func showAbout() {
-        NSApp.activate()
-        NSApp.orderFrontStandardAboutPanel(options: [
-            .credits: NSAttributedString(
-                string: "Your brightness keys follow your cursor.",
-                attributes: [.font: NSFont.systemFont(ofSize: NSFont.smallSystemFontSize), .foregroundColor: NSColor.secondaryLabelColor]
-            )
-        ])
-    }
-
-    private func showError(_ message: String, _ error: Error) {
-        NSApp.activate()
-        let alert = NSAlert()
-        alert.messageText = message
-        alert.informativeText = error.localizedDescription
-        alert.runModal()
+    @objc private func showSettings() {
+        settingsWindow.show()
     }
 }

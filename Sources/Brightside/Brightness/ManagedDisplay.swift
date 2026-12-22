@@ -88,6 +88,8 @@ final class ManagedDisplay {
         probeDDC()
     }
 
+    var isBuiltIn: Bool { CGDisplayIsBuiltin(id) != 0 }
+
     var usesSystemControl: Bool {
         if case .system = control { true } else { false }
     }
