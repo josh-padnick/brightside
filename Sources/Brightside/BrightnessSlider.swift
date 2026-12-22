@@ -5,7 +5,7 @@ import AppKit
 /// It stays an `NSSlider` so keyboard control and accessibility work as usual; only the drawing
 /// and the mouse tracking are custom.
 final class BrightnessSlider: NSSlider {
-    static let height: CGFloat = 22
+    static let height: CGFloat = 14
 
     /// True while the mouse is dragging, so outside updates don't fight the user.
     private(set) var isTracking = false
@@ -18,6 +18,10 @@ final class BrightnessSlider: NSSlider {
     override var intrinsicContentSize: NSSize {
         NSSize(width: NSView.noIntrinsicMetric, height: Self.height)
     }
+
+    /// The capsule fills the frame exactly. By default some macOS versions reserve space around a
+    /// slider, which would make it taller than asked for and stick out past the text.
+    override var alignmentRectInsets: NSEdgeInsets { NSEdgeInsetsZero }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
@@ -62,7 +66,7 @@ private final class BrightnessSliderCell: NSSliderCell {
 
         let symbol = NSImage(systemSymbolName: "sun.max.fill", accessibilityDescription: nil)?
             .withSymbolConfiguration(
-                .init(pointSize: 11, weight: .medium).applying(.init(paletteColors: [NSColor(white: dark ? 0.35 : 1, alpha: 1)])))
+                .init(pointSize: 8, weight: .semibold).applying(.init(paletteColors: [NSColor(white: dark ? 0.35 : 1, alpha: 1)])))
         if let symbol {
             let size = symbol.size
             symbol.draw(

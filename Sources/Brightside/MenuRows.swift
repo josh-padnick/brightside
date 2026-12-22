@@ -16,13 +16,14 @@ final class DisplayMenuRow: NSView {
     init(name: String, isBuiltIn: Bool, brightness: Double, onChange: @escaping (Double) -> Void) {
         self.onChange = onChange
         slider = BrightnessSlider(value: brightness, minValue: 0, maxValue: 1, target: nil, action: nil)
-        super.init(frame: NSRect(x: 0, y: 0, width: MenuMetrics.width, height: 60))
+        super.init(frame: NSRect(x: 0, y: 0, width: MenuMetrics.width, height: 50))
         autoresizingMask = .width
 
         let icon = NSImageView()
         icon.image = NSImage(systemSymbolName: isBuiltIn ? "laptopcomputer" : "display", accessibilityDescription: nil)
         icon.symbolConfiguration = .init(pointSize: 13, weight: .regular)
         icon.contentTintColor = .labelColor
+        icon.imageAlignment = .alignLeft
 
         let nameLabel = NSTextField(labelWithString: name)
         nameLabel.font = .menuFont(ofSize: 0)
@@ -45,14 +46,14 @@ final class DisplayMenuRow: NSView {
             icon.leadingAnchor.constraint(equalTo: leadingAnchor, constant: MenuMetrics.inset),
             icon.widthAnchor.constraint(equalToConstant: 20),
             icon.centerYAnchor.constraint(equalTo: nameLabel.centerYAnchor),
-            nameLabel.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 7),
-            nameLabel.topAnchor.constraint(equalTo: topAnchor, constant: 6),
+            nameLabel.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 5),
+            nameLabel.topAnchor.constraint(equalTo: topAnchor, constant: 5),
             percentLabel.leadingAnchor.constraint(greaterThanOrEqualTo: nameLabel.trailingAnchor, constant: 8),
             percentLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -MenuMetrics.inset),
             percentLabel.firstBaselineAnchor.constraint(equalTo: nameLabel.firstBaselineAnchor),
             slider.leadingAnchor.constraint(equalTo: icon.leadingAnchor),
             slider.trailingAnchor.constraint(equalTo: percentLabel.trailingAnchor),
-            slider.topAnchor.constraint(equalTo: nameLabel.bottomAnchor, constant: 6),
+            slider.topAnchor.constraint(equalTo: nameLabel.bottomAnchor, constant: 7),
             slider.heightAnchor.constraint(equalToConstant: BrightnessSlider.height),
         ])
         updatePercent()
@@ -90,7 +91,7 @@ final class SwitchMenuRow: NSView {
 
     init(title: String, isOn: Bool, onChange: @escaping (Bool) -> Void) {
         self.onChange = onChange
-        super.init(frame: NSRect(x: 0, y: 0, width: MenuMetrics.width, height: 30))
+        super.init(frame: NSRect(x: 0, y: 0, width: MenuMetrics.width, height: 26))
         autoresizingMask = .width
 
         let label = NSTextField(labelWithString: title)
