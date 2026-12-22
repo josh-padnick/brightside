@@ -32,11 +32,19 @@ public enum ExtendedRange {
         return 1 - pow(minimumLight, 1 - fraction)
     }
 
-    /// The level for a backlight reading. A reading of 0 is ambiguous, since every level in the
-    /// extension uses it, so `remembered` decides when it is itself in the extension.
+    /// Monitors store whole units, usually 0...100, so a reading can be up to half a unit away
+    /// from the backlight that was asked for.
+    private static let readingTolerance = 0.5 / 100 + 1e-6
+
+    /// The level for a backlight reading.
+    ///
+    /// If the reading is what the monitor would report for `remembered`, then nothing changed and
+    /// `remembered` is kept exactly. Otherwise rounding would nudge the level off its key step, and
+    /// the next press would only undo the nudge. This also settles readings of 0, which every
+    /// level in the extension shares.
     public static func level(forBacklight backlight: Double, remembered: Double?) -> Double {
         let backlight = clamp(backlight)
-        if backlight == 0, let remembered, clamp(remembered) <= extensionShare {
+        if let remembered, abs(Self.backlight(for: remembered) - backlight) <= readingTolerance {
             return clamp(remembered)
         }
         return extensionShare + backlight * (1 - extensionShare)

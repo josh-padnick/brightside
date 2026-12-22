@@ -61,6 +61,17 @@ import Testing
         #expect(close(ExtendedRange.level(forBacklight: 0.5, remembered: 0.08), 0.62))
     }
 
+    @Test func roundedReadingsKeepTheRememberedLevel() {
+        // The monitor stores whole percentages; reading one back must not move the level.
+        for percent in 0...100 {
+            let level = Double(percent) / 100
+            let reading = (ExtendedRange.backlight(for: level) * 100).rounded() / 100
+            #expect(ExtendedRange.level(forBacklight: reading, remembered: level) == level)
+        }
+        // A real change of one unit on the monitor's own buttons is still picked up.
+        #expect(ExtendedRange.level(forBacklight: 0.51, remembered: 0.62) > 0.62)
+    }
+
     @Test func roundTripsAboveTheExtension() {
         for step in ExtendedRange.extensionSteps...BrightnessStepper.steps {
             let level = Double(step) / Double(BrightnessStepper.steps)
