@@ -34,11 +34,12 @@ uninstall:
 	-osascript -e 'quit app id "app.brightside.Brightside"' 2>/dev/null
 	rm -rf "$(INSTALL_DIR)/Brightside.app"
 
-# Regenerates Resources/AppIcon.icns from scripts/make-icon.swift.
+# Regenerates the app icon, and the copy the README shows, from scripts/make-icon.swift.
 icon:
 	rm -rf build/AppIcon.iconset
 	swift scripts/make-icon.swift build/AppIcon.iconset
 	iconutil -c icns build/AppIcon.iconset -o Resources/AppIcon.icns
+	cp build/AppIcon.iconset/icon_256x256@2x.png Resources/AppIcon.png
 
 clean:
 	rm -rf .build build
